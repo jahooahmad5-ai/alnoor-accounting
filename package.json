@@ -1,0 +1,9 @@
+{
+  "name": "alnoor-accounting",
+  "private": true,
+  "description": "النور للمحاسبة — برنامج محاسبة بسيط بالعربي",
+  "scripts": {
+    "test": "node tests/run.js",
+    "test:db": "bash tests/sql/run.sh"
+  }
+}

@@ -1,0 +1,180 @@
+'use strict';
+// دفتر — النسخ الاحتياطية: يدوية، أوتوماتيكية على الموبايل، ويومية على السحابة
+// (جزء من app.js — الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض)
+
+/* ------------------------- نسخة احتياطية (للدرايف) ------------------------- */
+const BK_KEY = 'daftar_last_backup';
+// آخر نسخة برّا الموبايل: يا ملف نزّلته/شاركته، يا نسخة السحابة اليومية
+// نسخة «برا السحابة» (تنزيل أو مشاركة لدرايف/واتساب/إيميل) — لحالها: إذا صار شي لحساب السحابة نفسه، هي بتنقذك
+const extBackup = () => { try { return +localStorage.getItem(BK_KEY) || 0; } catch (e) { return 0; } };
+const EXT_EVERY = 7 * 864e5; // التذكير بنسخة برا السحابة: كل أسبوع
+const lastBackup = () => { let t = 0; try { t = +localStorage.getItem(BK_KEY) || 0; } catch (e) { /* */ } return Math.max(t, (window.Cloud && Cloud.info().owner && Cloud.info().bakAt) || 0); };
+const loadXlsx = () => window.XLSX ? Promise.resolve() : new Promise((ok, bad) => {
+  const sc = document.createElement('script'); sc.src = 'lib/xlsx.full.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('ما قدر يحمّل مكتبة Excel')); document.head.appendChild(sc);
+});
+// كروم عالموبايل بيرفض يشارك ملفات .json و .xlsx («Permission denied») — فمنشارك أنواع مسموحة:
+// النسخة الكاملة كـ .txt (منها بترجّع كل شي) + جداول CSV بتنفتح بالإكسل وGoogle Sheets
+const toCsv = rows => {
+  if (!rows.length) return '\ufeff';
+  const cols = Object.keys(rows[0]), q = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  return '\ufeff' + [cols.map(q).join(','), ...rows.map(r => cols.map(c => q(r[c])).join(','))].join('\r\n');
+};
+function backupData() {
+  const R = rollAll(), st = engine().stock, bal = a => r2(natural(a, R[a.id]));
+  const partyRows = list => list.map(a => ({ 'الرمز': a.code, 'الاسم': a.name, 'الهاتف': a.phone || '', 'العنوان': a.address || '', 'الرصيد': bal(a) }));
+  const items = [...db.items].sort(byCode).map(it => ({ 'الرمز': it.code || '', 'اسم المادة': it.name, 'الباركود': it.barcode || '', 'الوحدة': it.unit || '', 'المجموعة': it.group || '', 'سعر الشراء': num(it.buyPrice), 'سعر المبيع': num(it.sellPrice), 'سعر المستهلك': num(it.consumerPrice), 'الكمية الحالية': r2(st[it.id]?.qty || 0) }));
+  const invs = [...db.invoices].sort((a, b) => (a.date < b.date ? 1 : -1)).map(i => ({ 'النوع': INV_TYPES[i.type] || i.type, 'الرقم': i.no, 'التاريخ': i.date, 'الطرف': i.party ? accName(i.party) : '', 'الدفع': i.pay === 'cash' ? 'نقدي' : 'آجل', 'الصافي': invTotals(i).net, 'عدد المواد': i.lines.length, 'ملاحظة': i.note || '' }));
+  const lines = []; db.invoices.forEach(i => i.lines.forEach(l => lines.push({ 'التاريخ': i.date, 'النوع': INV_TYPES[i.type] || i.type, 'رقم الفاتورة': i.no, 'الطرف': i.party ? accName(i.party) : '', 'المادة': lineName(l, db.items.find(x => x.id === l.item)), 'الكمية': num(l.qty), 'السعر': num(l.price), 'المجموع': r2(num(l.qty) * num(l.price)) })));
+  return { 'الزبائن': partyRows(customers()), 'الموردين': partyRows(suppliers()), 'المواد': items, 'الفواتير': invs, 'تفاصيل الفواتير': lines };
+}
+// مسح كل بيانات الشركة من هالموبايل (المندوب الموقوف، أو «خروج ومسح»)
+// keepPos: موبايل نقطة بيع منخلّيه نقطة بيع (بيقدر يبعت طلب تفعيل من جديد) بس بلا بيانات
+async function wipeLocalData(keepPos) {
+  db = seed(); _eng = null; _acc = null;
+  try {
+    const j = JSON.stringify(db);
+    if (window.Store) { Store.write(j); await Store.flush(); for (const k of await Store.keys('bak:')) await Store.del(k); }
+    else localStorage.setItem(KEY, j);
+  } catch (e) { /* */ }
+  try {
+    Object.keys(localStorage).filter(k => /^daftar_draft|^daftar_last_backup$|^daftar_pos_reps$/.test(k) || (!keepPos && /^daftar_(pos_device|rep_name)$/.test(k))).forEach(k => localStorage.removeItem(k));
+  } catch (e) { /* */ }
+  const co = document.getElementById('coName'); if (co) co.textContent = db.settings.company;
+}
+
+/* ---- النسخة الاحتياطية الأوتوماتيكية: كل يوم نسخة على هالموبايل (آخر 7 أيام)، وبترجعلها بكبسة ---- */
+const AUTO_DAYS = 7;
+const bkOk = () => !!(window.Store && Store.info().idb) && !isSeller();
+async function autoBackup(force) {
+  if (!bkOk() || window.__tabInactive) return;
+  try {
+    const key = 'bak:' + today(), have = await Store.keys('bak:');
+    if (!have.includes(key) || force) await Store.put(key, JSON.stringify({ at: Date.now(), db }));
+    const days = (await Store.keys('bak:')).filter(k => /^bak:\d{4}-\d\d-\d\d$/.test(k)).sort().reverse();
+    for (const k of days.slice(AUTO_DAYS)) await Store.del(k);
+  } catch (e) { /* ما منوقّف البرنامج إذا ما زبطت النسخة */ }
+}
+// نسخة «قبل آخر رجوع»: قبل أي شي بيستبدل كل البيانات (رجوع لنسخة، استعادة ملف، بيانات تجريبية، مسح الكل)
+async function snapshotPre() {
+  if (!(window.Store && Store.info().idb)) return;
+  try { await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db })); } catch (e) { /* */ }
+}
+async function autoBackupList() {
+  if (!bkOk()) return [];
+  const ks = (await Store.keys('bak:')).sort().reverse();
+  const out = [];
+  for (const k of ks) {
+    const raw = await Store.get(k); if (!raw) continue;
+    let o = null; try { o = JSON.parse(raw); } catch (e) { continue; }
+    out.push({ k, at: o.at, size: raw.length, inv: (o.db.invoices || []).length, vch: (o.db.vouchers || []).length, items: (o.db.items || []).length, raw });
+  }
+  return out;
+}
+async function autoBackupCard(el) {
+  if (!el) return;
+  if (!bkOk()) { el.innerHTML = window.Store && !Store.info().idb ? '<p class="muted">النسخ التلقائية تحتاج إلى تخزين IndexedDB، وهذا الجهاز لا يدعمه.</p>' : ''; return; }
+  const list = await autoBackupList(); if (!el.isConnected) return;
+  const row = b => {
+    const t = new Date(b.at), when = b.k === 'bak:pre' ? '↩️ قبل آخر رجوع' : '📅 ' + b.k.slice(4) + ' ' + t.toTimeString().slice(0, 5);
+    return `<div class="bk-row"><div><b>${when}</b><br><small class="muted">${b.inv} فاتورة، ${b.vch} سند، ${b.items} مادة — ${mbTxt(b.size)}</small></div>
+      <div class="acts"><button class="btn" data-bk="back" data-k="${b.k}">↩️ رجوع</button><button class="btn" data-bk="dl" data-k="${b.k}">⬇️</button></div></div>`;
+  };
+  el.innerHTML = `<p style="margin-top:12px"><b>🗓 النسخ التلقائية على هذا الجهاز</b> <small class="muted">(نسخة كل يوم، آخر ${AUTO_DAYS} أيام)</small></p>` +
+    (list.length ? list.map(row).join('') : '<p class="muted">لا توجد بعد — تُنشأ أول نسخة الآن.</p>');
+  el.onclick = async e => {
+    const b = e.target.closest('[data-bk]'); if (!b) return;
+    const it = list.find(x => x.k === b.dataset.k); if (!it) return;
+    if (b.dataset.bk === 'dl') {
+      const f = new File([it.raw.length ? JSON.stringify(JSON.parse(it.raw).db, null, 1) : ''], `النور-نسخة-${it.k.slice(4)}.json`, { type: 'application/json' });
+      const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+      return;
+    }
+    const label = it.k === 'bak:pre' ? 'الحالة التي كانت قبل آخر استرجاع' : 'يوم ' + it.k.slice(4);
+    if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
+    b.disabled = true;
+    try {
+      if (it.k !== 'bak:pre') await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
+      const d = JSON.parse(it.raw).db, sd = seed();
+      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+      toast('✓ رجعت البيانات ل' + label); go('#/');
+    } catch (err) { toast('تعذّر الاسترجاع: ' + (err && err.message || err), 1); b.disabled = false; }
+  };
+}
+/* ---- النسخ اليومية على السحابة: بتضل إذا ضاع الموبايل، وبترجعلها من أي جهاز ---- */
+async function cloudBackupCard(el) {
+  if (!el || !window.Cloud) return;
+  const ci = Cloud.info();
+  if (ci.member) { el.innerHTML = ''; return; }
+  const title = `<p style="margin-top:12px"><b>☁️ النسخ اليومية على السحابة</b> <small class="muted">(نسخة كل يوم، آخر 30 يوم — بتضل حتى لو ضاع الموبايل)</small></p>`;
+  if (!ci.owner) { el.innerHTML = title + '<p class="muted">⚠️ تعمل هذه النسخ فقط عند تفعيل <b>المزامنة السحابية</b> (في الأعلى). بدونها، إذا فُقد الجهاز أو مُسح المتصفح تضيع البيانات وكل النسخ التي عليه.</p>'; return; }
+  el.innerHTML = title + '<p class="muted">جارٍ التحميل…</p>';
+  let list = [], err = '';
+  try { list = await Cloud.backupList(); } catch (e) { err = e.message; }
+  if (!el.isConnected) return;
+  const tblMissing = /supabase\.sql/.test(err);
+  const row = b => {
+    const n = b.info || {}, t = b.created_at ? new Date(b.created_at).toTimeString().slice(0, 5) : '';
+    return `<div class="bk-row"><div><b>📅 ${esc(b.day)} ${t}</b><br><small class="muted">${num(n.inv)} فاتورة، ${num(n.vch)} سند، ${num(n.items)} مادة — ${mbTxt(num(b.size))}</small></div>
+      <div class="acts"><button class="btn" data-cb="back" data-d="${esc(b.day)}">↩️ رجوع</button><button class="btn" data-cb="dl" data-d="${esc(b.day)}">⬇️</button></div></div>`;
+  };
+  el.innerHTML = title +
+    (tblMissing ? '<p class="muted">⚠️ قاعدة البيانات بحاجة إلى تحديث: افتح Supabase ← SQL Editor ← الصق ملف <b>supabase.sql</b> كاملاً ← Run (مرة واحدة).</p>'
+      : err ? `<p class="muted">⚠️ ما قدرنا نجيب النسخ: ${esc(err)}</p>`
+      : list.length ? list.map(row).join('') : '<p class="muted">لا توجد بعد — تُنشأ أول نسخة مع المزامنة القادمة.</p>') +
+    '<div class="acts"><button class="btn" data-cb="now">☁️ نسخة الآن</button></div>';
+  el.onclick = async e => {
+    const b = e.target.closest('[data-cb]'); if (!b) return;
+    const day = b.dataset.d;
+    if (b.dataset.cb === 'now') {
+      b.disabled = true;
+      try { await Cloud.cloudBackup(true); toast('✓ انحفظت نسخة على السحابة'); cloudBackupCard(el); }
+      catch (err2) { toast('تعذّر إنشاء النسخة: ' + err2.message, 1); b.disabled = false; }
+      return;
+    }
+    b.disabled = true;
+    let d;
+    try { d = await Cloud.backupGet(day); } catch (err2) { toast('ما قدرنا نجيب النسخة: ' + err2.message, 1); b.disabled = false; return; }
+    b.disabled = false;
+    if (b.dataset.cb === 'dl') {
+      const f = new File([JSON.stringify(d, null, 1)], `النور-نسخة-سحابة-${day}.json`, { type: 'application/json' });
+      const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+      return;
+    }
+    if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return toast('النسخة تالفة', 1);
+    if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها من «قبل آخر استرجاع»)\n\nمتابعة؟`)) return;
+    await snapshotPre();
+    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+    toast('✓ رجعت البيانات ليوم ' + day); go('#/');
+  };
+}
+// كل ما ينفتح البرنامج أو يرجع للواجهة: إذا اليوم لسا ما انعملت نسخة منعملها
+setTimeout(() => autoBackup(), 4000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => autoBackup(), 2000); });
+
+function backupShare() {
+  const stamp = today(), data = backupData();
+  const full = new File([JSON.stringify(db, null, 1)], `النور-نسخة-كاملة-${stamp}.txt`, { type: 'text/plain' });
+  const csvs = Object.entries(data).map(([n, rows]) => new File([toCsv(rows)], `النور-${n}-${stamp}.csv`, { type: 'text/csv' }));
+  const files = [full, ...csvs];
+  const done = msg => { try { localStorage.setItem(BK_KEY, String(Date.now())); } catch (e) { /* */ } toast(msg); if (/^#?\/?$/.test(location.hash)) route(); };
+  const download = async () => {
+    // بديل: تنزيل الملفات عالموبايل (النسخة الكاملة + ملف إكسل واحد فيه كل الجداول)
+    const out = [new File([full], `النور-نسخة-كاملة-${stamp}.json`, { type: 'application/json' })];
+    try {
+      await loadXlsx();
+      const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
+      Object.entries(data).forEach(([n, rows]) => { const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ '': 'لا توجد بيانات' }]); ws['!views'] = [{ RTL: true }]; XLSX.utils.book_append_sheet(wb, ws, n); });
+      out.push(new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], `النور-${stamp}.xlsx`));
+    } catch (e) { out.push(...csvs); }
+    out.forEach((f, k) => setTimeout(() => { const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000); }, k * 500));
+    done('✓ نُزّلت ملفات النسخة الاحتياطية في مجلد التنزيلات — ارفعها إلى درايف');
+  };
+  // المشاركة لازم تبلّش فوراً بعد الكبسة (بلا انتظار) وإلا كروم بيرفض
+  if (navigator.share && navigator.canShare && navigator.canShare({ files })) {
+    navigator.share({ files, title: 'نسخة احتياطية — ' + APP_NAME })
+      .then(() => done('✓ انحفظت النسخة الاحتياطية'))
+      .catch(e => { if (e && e.name === 'AbortError') return; download(); });
+    return;
+  }
+  download();
+}

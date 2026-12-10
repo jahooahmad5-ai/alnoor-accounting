@@ -1,0 +1,493 @@
+-- =====================================================================
+--  دفتر — إعداد قاعدة البيانات السحابية على Supabase
+--  انسخ هذا الملف كاملاً، والصقه في: SQL Editor ← New query ← اضغط Run
+--  (آمن إذا شغّلته أكثر من مرة)
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- الشركات (كل شركة لها بياناتها المستقلة)
+create table if not exists public.companies (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  owner uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+-- المستخدمون المسموح لهم بالدخول لكل شركة
+create table if not exists public.members (
+  company_id uuid not null references public.companies(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  role text not null default 'member',
+  primary key (company_id, user_id)
+);
+
+-- كل السجلات (حسابات، مواد، فواتير، سندات، قيود، إعدادات)
+create table if not exists public.records (
+  company_id uuid not null references public.companies(id) on delete cascade,
+  kind text not null,
+  id text not null,
+  data jsonb,
+  deleted boolean not null default false,
+  updated_at timestamptz not null default clock_timestamp(),
+  updated_by uuid,
+  primary key (company_id, kind, id)
+);
+create index if not exists records_sync_idx on public.records (company_id, updated_at);
+
+-- هل المستخدم الحالي عضو في الشركة؟
+create or replace function public.is_member(c uuid) returns boolean
+language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.members where company_id = c and user_id = auth.uid());
+$$;
+
+-- وقت التعديل يأتي من السيرفر دائماً (لا نعتمد على ساعة الموبايل)
+create or replace function public.touch_record() returns trigger
+language plpgsql as $$
+begin
+  new.updated_at := clock_timestamp();
+  new.updated_by := auth.uid();
+  return new;
+end $$;
+drop trigger if exists records_touch on public.records;
+create trigger records_touch before insert or update on public.records
+  for each row execute function public.touch_record();
+
+-- منشئ الشركة يصبح عضواً فيها تلقائياً
+create or replace function public.add_owner_member() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.members (company_id, user_id, role) values (new.id, new.owner, 'owner')
+  on conflict do nothing;
+  return new;
+end $$;
+drop trigger if exists companies_owner on public.companies;
+create trigger companies_owner after insert on public.companies
+  for each row execute function public.add_owner_member();
+
+-- إضافة مستخدم للشركة بإيميله (للمالك فقط)
+create or replace function public.add_member(p_company uuid, p_email text) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_uid uuid;
+begin
+  if not exists (select 1 from public.companies where id = p_company and owner = auth.uid()) then
+    raise exception 'فقط مالك الشركة يستطيع إضافة مستخدمين';
+  end if;
+  select id into v_uid from auth.users where lower(email) = lower(trim(p_email));
+  if v_uid is null then return 'notfound'; end if;
+  insert into public.members (company_id, user_id) values (p_company, v_uid) on conflict do nothing;
+  return 'ok';
+end $$;
+
+-- ===================== الحماية (Row Level Security) =====================
+alter table public.companies enable row level security;
+alter table public.members   enable row level security;
+alter table public.records   enable row level security;
+
+drop policy if exists companies_select on public.companies;
+create policy companies_select on public.companies for select to authenticated
+  using (owner = auth.uid() or public.is_member(id));
+drop policy if exists companies_insert on public.companies;
+create policy companies_insert on public.companies for insert to authenticated
+  with check (owner = auth.uid());
+drop policy if exists companies_update on public.companies;
+create policy companies_update on public.companies for update to authenticated
+  using (owner = auth.uid());
+
+drop policy if exists members_select on public.members;
+create policy members_select on public.members for select to authenticated
+  using (user_id = auth.uid() or public.is_member(company_id));
+drop policy if exists members_delete on public.members;
+create policy members_delete on public.members for delete to authenticated
+  using (exists (select 1 from public.companies c where c.id = company_id and c.owner = auth.uid()));
+
+-- هل المستخدم الحالي صاحب الشركة؟
+create or replace function public.is_owner(c uuid) returns boolean
+language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.companies where id = c and owner = auth.uid());
+$$;
+
+-- ===================== محصّل الديون (مندوب لزباين محدّدين بس) =====================
+-- المدير بيعطي موبايل «محصّل» قائمة زباين: السيرفر ما بيبعتله إلا حساباتهن وفواتيرهن وسنداتهن وقيودهن
+-- (ولا مواد ولا أسعار شراء ولا باقي الزباين)، وما بيقبل منه إلا سندات قبض لهالزباين على صندوقه
+create table if not exists public.collectors (
+  company_id uuid not null references public.companies(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null check (length(name) between 1 and 60),
+  accounts text[] not null default '{}' check (cardinality(accounts) <= 500),
+  updated_at timestamptz not null default now(),
+  primary key (company_id, user_id)
+);
+alter table public.collectors enable row level security;
+create or replace function public.touch_collector() returns trigger
+language plpgsql as $$ begin new.updated_at := now(); return new; end $$;
+drop trigger if exists collectors_touch on public.collectors;
+create trigger collectors_touch before update on public.collectors
+  for each row execute function public.touch_collector();
+drop policy if exists collectors_select on public.collectors;
+create policy collectors_select on public.collectors for select to authenticated
+  using (user_id = auth.uid() or public.is_owner(company_id));
+drop policy if exists collectors_owner on public.collectors;
+create policy collectors_owner on public.collectors for all to authenticated
+  using (public.is_owner(company_id)) with check (public.is_owner(company_id));
+grant select, insert, update, delete on public.collectors to authenticated;
+
+-- شو بيقدر يقرا المستخدم الحالي من السجلات
+create or replace function public.can_read(c uuid, k text, rid text, d jsonb) returns boolean
+language plpgsql security definer stable set search_path = public as $$
+declare me uuid := auth.uid(); cn text; ca text[];
+begin
+  if exists (select 1 from public.companies where id = c and owner = me) then return true; end if;
+  if not exists (select 1 from public.members where company_id = c and user_id = me) then return false; end if;
+  select name, accounts into cn, ca from public.collectors where company_id = c and user_id = me;
+  if not found then return true; end if; -- مندوب عادي
+  if k in ('settings', 'seq') then return true; end if;
+  if d is null then return k in ('accounts', 'invoices', 'vouchers', 'entries'); end if; -- محذوف: بس الرقم (حتى ينمسح عنده)
+  if k = 'accounts' then return rid = any(ca) or d->>'group' = 'true' or d->>'repBox' = cn; end if;
+  if k = 'invoices' then return d->>'party' = any(ca); end if;
+  if k = 'vouchers' then return d->>'acc' = any(ca); end if;
+  if k = 'entries' then
+    return jsonb_typeof(d->'lines') = 'array' and exists (select 1 from jsonb_array_elements(d->'lines') l where l->>'acc' = any(ca));
+  end if;
+  return false;
+end $$;
+-- رقم من jsonb (نص أو رقم) — فاضي أو غلط = null
+create or replace function public.jnum(t text) returns numeric
+language plpgsql immutable as $$
+begin
+  if t is null or btrim(t) = '' then return null; end if;
+  return t::numeric;
+exception when others then return null;
+end $$;
+-- شو بيقبل السيرفر من موبايل المندوب/المحصّل (مش بس البرنامج): ولو حدا لعب بالموبايل
+--   المندوب: فاتورة مبيع بأرقام صحيحة (كميات موجبة، أسعار مش سالبة، حسم بين صفر ومجموع الفاتورة)،
+--            النقدي بصندوقه هو، وسند قبض بس على صندوقه
+--   المحصّل: سند قبض بس، لزبون من زباينه، على صندوقه — ولا فواتير
+create or replace function public.rep_can_write(c uuid, k text, d jsonb) returns boolean
+language plpgsql security definer stable set search_path = public as $$
+declare cn text; ca text[]; coll boolean; g numeric := 0; q numeric; pr numeric; l jsonb;
+begin
+  select name, accounts into cn, ca from public.collectors where company_id = c and user_id = auth.uid();
+  coll := found;
+  if k = 'seq' then return true; end if;
+  if d is null or coalesce(d->>'rep', '') = '' then return false; end if;
+  if k = 'vouchers' then
+    if d->>'type' is distinct from 'receipt' or coalesce(public.jnum(d->>'amount'), 0) <= 0 then return false; end if;
+    if coll and (d->>'rep' is distinct from cn or not (d->>'acc' = any(ca))) then return false; end if;
+    return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep');
+  end if;
+  if k = 'invoices' then
+    if coll or d->>'type' is distinct from 'sale' or jsonb_typeof(d->'lines') is distinct from 'array' then return false; end if;
+    for l in select * from jsonb_array_elements(d->'lines') loop
+      q := public.jnum(l->>'qty'); pr := coalesce(public.jnum(l->>'price'), 0);
+      if q is null or q <= 0 or pr < 0 then return false; end if;
+      g := g + q * pr;
+    end loop;
+    if coalesce(public.jnum(d->>'discount'), 0) < 0 or coalesce(public.jnum(d->>'addition'), 0) < 0
+       or coalesce(public.jnum(d->>'discount'), 0) > g + coalesce(public.jnum(d->>'addition'), 0) + 0.01 then return false; end if;
+    if d->>'pay' = 'cash' then
+      return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep');
+    end if;
+    return d->>'pay' = 'credit';
+  end if;
+  return false;
+end $$;
+revoke execute on function public.can_read(uuid, text, text, jsonb) from public, anon;
+revoke execute on function public.rep_can_write(uuid, text, jsonb) from public, anon;
+grant execute on function public.can_read(uuid, text, text, jsonb) to authenticated;
+grant execute on function public.rep_can_write(uuid, text, jsonb) to authenticated;
+
+-- السجلات: صاحب الشركة بيعمل كل شي. باقي الأعضاء (المندوبين) بيقروا،
+-- وبيكتبوا فواتيرهم وسنداتهم بس (لازم يكون عليها اسم مندوب)، وما بيمسحوا ولا بيعدّلوا شي مش إلهن
+drop policy if exists records_all on public.records;
+drop policy if exists records_select on public.records;
+create policy records_select on public.records for select to authenticated
+  using (public.can_read(company_id, kind, id, data));
+drop policy if exists records_owner on public.records;
+create policy records_owner on public.records for all to authenticated
+  using (public.is_owner(company_id)) with check (public.is_owner(company_id));
+drop policy if exists records_rep_insert on public.records;
+create policy records_rep_insert on public.records for insert to authenticated
+  with check (public.is_member(company_id) and deleted = false and (
+    kind = 'seq' or (kind in ('invoices', 'vouchers') and coalesce(data->>'rep', '') <> ''))
+    and public.rep_can_write(company_id, kind, data));
+drop policy if exists records_rep_update on public.records;
+create policy records_rep_update on public.records for update to authenticated
+  using (public.is_member(company_id) and (
+    kind = 'seq' or (kind in ('invoices', 'vouchers') and updated_by = auth.uid() and deleted = false)))
+  with check (public.is_member(company_id) and deleted = false and (
+    kind = 'seq' or (kind in ('invoices', 'vouchers') and coalesce(data->>'rep', '') <> ''))
+    and public.rep_can_write(company_id, kind, data));
+
+grant usage on schema public to authenticated;
+grant select, insert, update on public.companies to authenticated;
+grant select, delete on public.members to authenticated;
+grant select, insert, update, delete on public.records to authenticated;
+revoke execute on function public.add_member(uuid, text) from public, anon;
+grant execute on function public.add_member(uuid, text) to authenticated;
+grant execute on function public.is_member(uuid) to authenticated;
+grant execute on function public.is_owner(uuid) to authenticated;
+
+-- ===================== تفعيل موبايلات نقطة البيع =====================
+-- موبايل المندوب بيصوّر الباركود ← بيبعت طلب ← المدير بيكبس «تفعيل» من موبايله
+create table if not exists public.pos_requests (
+  company_id uuid not null references public.companies(id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  name text,
+  approved boolean not null default false,
+  created_at timestamptz not null default now(),
+  primary key (company_id, user_id)
+);
+alter table public.pos_requests enable row level security;
+drop policy if exists pos_req_select on public.pos_requests;
+create policy pos_req_select on public.pos_requests for select to authenticated
+  using (user_id = auth.uid() or exists (select 1 from public.companies c where c.id = company_id and c.owner = auth.uid()));
+drop policy if exists pos_req_insert on public.pos_requests;
+create policy pos_req_insert on public.pos_requests for insert to authenticated
+  with check (user_id = auth.uid() and approved = false);
+drop policy if exists pos_req_delete on public.pos_requests;
+create policy pos_req_delete on public.pos_requests for delete to authenticated
+  using (user_id = auth.uid() or exists (select 1 from public.companies c where c.id = company_id and c.owner = auth.uid()));
+grant select, insert, delete on public.pos_requests to authenticated;
+
+-- المدير بيفعّل موبايل نقطة بيع (بيصير عضو بالشركة)
+create or replace function public.approve_pos(p_company uuid, p_user uuid) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.companies where id = p_company and owner = auth.uid()) then
+    raise exception 'فقط مالك الشركة يستطيع تفعيل نقطة بيع';
+  end if;
+  if not exists (select 1 from public.pos_requests where company_id = p_company and user_id = p_user) then return 'notfound'; end if;
+  insert into public.members (company_id, user_id) values (p_company, p_user) on conflict do nothing;
+  update public.pos_requests set approved = true where company_id = p_company and user_id = p_user;
+  return 'ok';
+end $$;
+
+-- المدير بيوقّف موبايل نقطة بيع (بيطلع من الشركة)
+create or replace function public.revoke_pos(p_company uuid, p_user uuid) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.companies where id = p_company and owner = auth.uid()) then
+    raise exception 'فقط مالك الشركة يستطيع إيقاف نقطة بيع';
+  end if;
+  if p_user = auth.uid() then return 'self'; end if;
+  delete from public.members where company_id = p_company and user_id = p_user;
+  delete from public.collectors where company_id = p_company and user_id = p_user;
+  delete from public.pos_requests where company_id = p_company and user_id = p_user;
+  return 'ok';
+end $$;
+-- المدير بيفعّل موبايل كـ«محصّل ديون» لزباين محدّدين (بنفس الخطوة: ما في لحظة بيشوف فيها كل شي)
+create or replace function public.approve_collector(p_company uuid, p_user uuid, p_accounts text[]) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_name text;
+begin
+  if not exists (select 1 from public.companies where id = p_company and owner = auth.uid()) then
+    raise exception 'فقط مالك الشركة يستطيع تفعيل محصّل';
+  end if;
+  select coalesce(nullif(trim(name), ''), 'محصّل') into v_name from public.pos_requests where company_id = p_company and user_id = p_user;
+  if not found then return 'notfound'; end if;
+  insert into public.collectors (company_id, user_id, name, accounts) values (p_company, p_user, left(v_name, 60), coalesce(p_accounts, '{}'))
+  on conflict (company_id, user_id) do update set accounts = excluded.accounts;
+  insert into public.members (company_id, user_id) values (p_company, p_user) on conflict do nothing;
+  update public.pos_requests set approved = true where company_id = p_company and user_id = p_user;
+  return 'ok';
+end $$;
+revoke execute on function public.approve_collector(uuid, uuid, text[]) from public, anon;
+grant execute on function public.approve_collector(uuid, uuid, text[]) to authenticated;
+revoke execute on function public.approve_pos(uuid, uuid) from public, anon;
+revoke execute on function public.revoke_pos(uuid, uuid) from public, anon;
+grant execute on function public.approve_pos(uuid, uuid) to authenticated;
+grant execute on function public.revoke_pos(uuid, uuid) to authenticated;
+
+-- ===================== ترقيم الفواتير والسندات من السيرفر (ما بيتكرر بين الأجهزة) =====================
+create table if not exists public.counters (
+  company_id uuid not null references public.companies(id) on delete cascade,
+  key text not null,
+  n bigint not null default 0,
+  primary key (company_id, key)
+);
+alter table public.counters enable row level security;
+-- الرقم الجاي لهالنوع (وما بيكون أصغر من أكبر رقم موجود عند الجهاز)
+create or replace function public.take_no(p_company uuid, p_key text, p_min bigint default 0) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v bigint;
+begin
+  if not public.is_member(p_company) then raise exception 'not a member'; end if;
+  insert into public.counters (company_id, key, n) values (p_company, p_key, greatest(coalesce(p_min, 0), 0) + 1)
+  on conflict (company_id, key) do update set n = greatest(public.counters.n, coalesce(p_min, 0)) + 1
+  returning n into v;
+  return v;
+end $$;
+revoke execute on function public.take_no(uuid, text, bigint) from public, anon;
+grant execute on function public.take_no(uuid, text, bigint) to authenticated;
+
+-- ===================== النسخ الاحتياطية اليومية على السحابة =====================
+-- موبايل صاحب الشركة بيرفع نسخة كاملة مضغوطة كل يوم (آخر 30 يوم) — بترجعلها من أي جهاز
+-- صاحب الشركة بس بيشوفها وبيكتبها (المندوب لا)
+create table if not exists public.backups (
+  company_id uuid not null references public.companies(id) on delete cascade,
+  day date not null,
+  data text not null,
+  size integer not null default 0,
+  info jsonb,
+  created_at timestamptz not null default now(),
+  primary key (company_id, day)
+);
+alter table public.backups enable row level security;
+drop policy if exists backups_owner on public.backups;
+create policy backups_owner on public.backups for all to authenticated
+  using (public.is_owner(company_id)) with check (public.is_owner(company_id));
+grant select, insert, update, delete on public.backups to authenticated;
+
+-- ===================== تعديلات المندوب يلي انرفضت =====================
+-- المندوب عدّل فاتورته وهو بلا نت والمدير كان عدّلها قبله: السيرفر بيرفض تعديله (فوق)،
+-- وموبايل المندوب بيحطه هون حتى يشوفه المدير ويقرّر. المندوب بيكتب بس (ما بيقرا)، والمدير بيقرا وبيمسح
+create table if not exists public.rejected_edits (
+  id bigint generated always as identity primary key,
+  company_id uuid not null references public.companies(id) on delete cascade,
+  kind text not null check (kind in ('invoices', 'vouchers')),
+  rec_id text not null check (length(rec_id) between 1 and 80),
+  data jsonb check (data is null or octet_length(data::text) < 200000),
+  rep text check (rep is null or length(rep) <= 60),
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create index if not exists rejected_edits_company_idx on public.rejected_edits (company_id, id);
+alter table public.rejected_edits enable row level security;
+-- حدّ: 200 تعديل مرفوض لكل شركة لسا ما انقرّروا (حتى ما حدا يعبّي الجدول)
+create or replace function public.pending_rejects(c uuid) returns integer
+language sql security definer stable set search_path = public as $$
+  select count(*)::integer from public.rejected_edits where company_id = c;
+$$;
+grant execute on function public.pending_rejects(uuid) to authenticated;
+drop policy if exists rejected_insert on public.rejected_edits;
+create policy rejected_insert on public.rejected_edits for insert to authenticated
+  with check (public.is_member(company_id) and created_by = auth.uid() and public.pending_rejects(company_id) < 200);
+drop policy if exists rejected_select on public.rejected_edits;
+create policy rejected_select on public.rejected_edits for select to authenticated
+  using (public.is_owner(company_id));
+drop policy if exists rejected_delete on public.rejected_edits;
+create policy rejected_delete on public.rejected_edits for delete to authenticated
+  using (public.is_owner(company_id));
+grant select, insert, delete on public.rejected_edits to authenticated;
+
+-- ===================== إبقاء المشروع صاحي =====================
+-- شغلة يومية بـ GitHub (.github/workflows/keepalive.yml) بتنادي هالدالة حتى ما يوقّف Supabase المشروع (الخطة المجانية بعد 7 أيام بلا استعمال)
+-- بترجّع 1 بس — ما بتشوف ولا بتغيّر أي بيانات
+create or replace function public.ping() returns integer
+language sql stable set search_path = public as $$ select 1 $$;
+revoke execute on function public.ping() from public;
+grant execute on function public.ping() to anon, authenticated;
+
+-- ===================== تنظيف الحسابات الوهمية =====================
+-- حساب ما إله شركة، ولا هو عضو، ولا بعت طلب نقطة بيع = حساب وهمي/مهجور:
+--   حسابات نقطة البيع التلقائية (pos-…@pos.daftar.app) بتنمسح بعد يوم، وغيرها بعد 7 أيام
+create or replace function public.cleanup_orphan_users() returns integer
+language plpgsql security definer set search_path = public, auth as $$
+declare n integer;
+begin
+  delete from auth.users u
+  where u.created_at < now() - (case when u.email like 'pos-%@pos.daftar.app' then interval '1 day' else interval '7 days' end)
+    and not exists (select 1 from public.companies c where c.owner = u.id)
+    and not exists (select 1 from public.members m where m.user_id = u.id)
+    and not exists (select 1 from public.pos_requests r where r.user_id = u.id);
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke execute on function public.cleanup_orphan_users() from public, anon, authenticated;
+
+-- حدّ لطلبات التفعيل يلي لسا ما انقبلت: 20 لكل شركة (حتى ما حدا يعبّي القائمة بطلبات وهمية)
+create or replace function public.pending_pos(c uuid) returns integer
+language sql security definer stable set search_path = public as $$
+  select count(*)::integer from public.pos_requests where company_id = c and not approved;
+$$;
+grant execute on function public.pending_pos(uuid) to authenticated;
+drop policy if exists pos_req_insert on public.pos_requests;
+create policy pos_req_insert on public.pos_requests for insert to authenticated
+  with check (user_id = auth.uid() and approved = false and public.pending_pos(company_id) < 20);
+
+-- التنظيف كل يوم الساعة 3:17 الصبح (إذا pg_cron متوفر — موجود بـ Supabase)
+do $$ begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    create extension if not exists pg_cron;
+    perform cron.schedule('daftar-cleanup-orphans', '17 3 * * *', 'select public.cleanup_orphan_users()');
+  end if;
+exception when others then
+  raise notice 'ما قدرنا نفعّل التنظيف اليومي (pg_cron): % — فيك تشغّل select public.cleanup_orphan_users(); بإيدك', sqlerrm;
+end $$;
+
+-- تنظيف: الدالة القديمة انحلّ محلها rep_can_write
+drop function if exists public.coll_can_write(uuid, text, jsonb);
+
+-- ===================== الاشتراكات (تجربة شهر، وبعدها للقراءة بس) =====================
+-- كل شركة إلها تاريخ انتهاء (paid_until). فاضي = بلا حد. شركة جديدة بتاخد تجربة شهر لحالها.
+-- بعد الانتهاء السيرفر بيرفض أي حفظ (البيانات بتضل وبتنقرا — ما بينمسح شي أبداً).
+-- صاحب البرنامج (app_admins) بس بيقدر يمدّد؛ صاحب الشركة ما بيقدر يغيّر تاريخه.
+alter table public.companies add column if not exists paid_until timestamptz;
+
+create table if not exists public.app_admins (user_id uuid primary key references auth.users(id) on delete cascade);
+alter table public.app_admins enable row level security;
+revoke all on public.app_admins from anon, authenticated;
+
+create or replace function public.is_app_admin() returns boolean
+language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.app_admins where user_id = auth.uid());
+$$;
+
+create or replace function public.company_active(c uuid) returns boolean
+language sql security definer stable set search_path = public as $$
+  select coalesce((select paid_until is null or paid_until > now() from public.companies where id = c), false);
+$$;
+
+-- التاريخ بيحطه السيرفر: شركة جديدة ← شهر تجربة (وإذا صاحبها أخد تجربة قبل ← ما في تجربة تانية)
+-- auth.uid() فاضي = من لوحة Supabase نفسها (مسموح كل شي)
+create or replace function public.companies_paid_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or public.is_app_admin() then return new; end if;
+  if tg_op = 'INSERT' then
+    new.paid_until := case when exists (select 1 from public.companies where owner = new.owner)
+                           then now() else now() + interval '30 days' end;
+  elsif new.paid_until is distinct from old.paid_until then
+    new.paid_until := old.paid_until;
+  end if;
+  return new;
+end $$;
+drop trigger if exists companies_paid on public.companies;
+create trigger companies_paid before insert or update on public.companies
+  for each row execute function public.companies_paid_guard();
+
+-- الحفظ بالسجلات بس إذا الاشتراك شغّال (فوق كل القواعد التانية: المدير والمندوب والمحصّل)
+drop policy if exists records_active_ins on public.records;
+create policy records_active_ins on public.records as restrictive for insert to authenticated
+  with check (public.company_active(company_id));
+drop policy if exists records_active_upd on public.records;
+create policy records_active_upd on public.records as restrictive for update to authenticated
+  using (public.company_active(company_id)) with check (public.company_active(company_id));
+drop policy if exists records_active_del on public.records;
+create policy records_active_del on public.records as restrictive for delete to authenticated
+  using (public.company_active(company_id));
+
+-- لوحة صاحب البرنامج: كل الشركات، ومين صاحبها، وآخر شغل، ولإيمتى
+create or replace function public.admin_companies()
+returns table (id uuid, name text, email text, created_at timestamptz, paid_until timestamptz, recs bigint, last_at timestamptz)
+language plpgsql security definer stable set search_path = public as $$
+begin
+  if not public.is_app_admin() then raise exception 'denied'; end if;
+  return query
+    select c.id, c.name, u.email::text, c.created_at, c.paid_until,
+           (select count(*) from public.records r where r.company_id = c.id),
+           (select max(r.updated_at) from public.records r where r.company_id = c.id)
+    from public.companies c left join auth.users u on u.id = c.owner
+    order by c.created_at desc;
+end $$;
+
+create or replace function public.admin_set_until(p_company uuid, p_until timestamptz) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_app_admin() then raise exception 'denied'; end if;
+  update public.companies set paid_until = p_until where id = p_company;
+  return case when found then 'ok' else 'notfound' end;
+end $$;
+revoke execute on function public.admin_companies() from anon;
+revoke execute on function public.admin_set_until(uuid, timestamptz) from anon;
