@@ -226,6 +226,7 @@ function voucherForm(v, type, preAcc, back) {
 function voucherHtml(v) {
   const isR = v.type === 'receipt';
   return `<h3 class="ptitle">${isR ? 'سند قبض' : 'سند دفع'} رقم ${esc(v.no)}${repTagH(v)}</h3>
+  ${documentRef(v) ? `<p class="muted">المرجع الثابت: <span dir="ltr">${esc(documentRef(v))}</span>${documentNumberHistory(v).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(v).join("، "))}` : ""}</p>` : ""}
   <table><tbody><tr><th>التاريخ</th><td>${esc(v.date)}</td></tr><tr><th>${isR ? 'استلمنا من' : 'دفعنا إلى'}</th><td>${esc(accName(v.acc))}</td></tr>
   <tr><th>المبلغ</th><td>${fmt(v.amount)} ${esc(docSym(v))} — بالعملة القديمة: ${oldAmt(v.amount * docRate(v))}</td></tr><tr><th>المبلغ كتابةً</th><td>${esc(moneyWords(v.amount, v))}</td></tr>
   ${v.cur === 'fx' ? `<tr><th>سعر الصرف</th><td>${fmt(v.rate)} — المعادل: ${fmt(v.amount * num(v.rate))} ${esc(cur())}</td></tr>` : ''}
