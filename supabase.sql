@@ -622,6 +622,12 @@ begin
       and old.deleted is not distinct from new.deleted then return new; end if;
     perform public.check_accounting_period(old.company_id,old.kind,old.data);
   end if;
+  -- PostgreSQL runs BEFORE INSERT even for ON CONFLICT DO UPDATE.
+  -- Repeated synchronization of an identical closed document is not a modification.
+  if tg_op = 'INSERT' and exists (
+    select 1 from public.records r where r.company_id=new.company_id and r.kind=new.kind and r.id=new.id
+      and r.data is not distinct from new.data and r.deleted is not distinct from new.deleted
+  ) then return new; end if;
   -- A soft delete is checked against the old document above, rather than its null tombstone.
   if not new.deleted then perform public.check_accounting_period(new.company_id,new.kind,new.data); end if;
   return new;
