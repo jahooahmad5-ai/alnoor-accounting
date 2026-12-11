@@ -17,6 +17,7 @@ end $f$;
 
 select pg_temp.expect('owner creates company', pg_temp.run('boss', $$insert into companies(id,name) values ('11111111-1111-1111-1111-111111111111','ش')$$), 'rows:1');
 insert into members(company_id,user_id) values ('11111111-1111-1111-1111-111111111111','00000000-0000-0000-0000-00000000000b');
+insert into pos_requests(company_id,user_id,name,approved) values ('11111111-1111-1111-1111-111111111111','00000000-0000-0000-0000-00000000000b','محمد',true);
 select pg_temp.expect('owner adds item', pg_temp.run('boss', $$insert into records(company_id,kind,id,data) values ('11111111-1111-1111-1111-111111111111','items','it1','{"sellPrice":1000}')$$), 'rows:1');
 select pg_temp.expect('owner adds invoice', pg_temp.run('boss', $$insert into records(company_id,kind,id,data) values ('11111111-1111-1111-1111-111111111111','invoices','own1','{"no":1}')$$), 'rows:1');
 select pg_temp.expect('owner adds rep box', pg_temp.run('boss', $$insert into records(company_id,kind,id,data) values ('11111111-1111-1111-1111-111111111111','accounts','box_m','{"name":"صندوق المندوب: محمد","repBox":"محمد"}')$$), 'rows:1');
@@ -180,6 +181,14 @@ select pg_temp.expect('rep: payment voucher', pg_temp.repw('vouchers:k13', '{"re
 select pg_temp.expect('rep: receipt into main cash', pg_temp.repw('vouchers:k14', '{"rep":"محمد","type":"receipt","amount":100,"acc":"c","cashAcc":"cash"}'), 'denied');
 select pg_temp.expect('rep: receipt with zero amount', pg_temp.repw('vouchers:k15', '{"rep":"محمد","type":"receipt","amount":0,"acc":"c","cashAcc":"box_m"}'), 'denied');
 select pg_temp.expect('rep: receipt into another rep box', pg_temp.repw('vouchers:k16', '{"rep":"محمد","type":"receipt","amount":100,"acc":"c","cashAcc":"box_s"}'), 'denied');
+-- Regression: impersonation, invalid financial values and approved identity immutability.
+select pg_temp.expect('rep cannot use another approved name', pg_temp.repw('invoices:hard1', '{"rep":"سليم","type":"sale","pay":"credit","lines":[{"qty":1,"price":100}]}'), 'denied');
+select pg_temp.expect('rep cannot delete approved identity', pg_temp.run('rep', $$delete from pos_requests where approved and user_id=auth.uid()$$), 'rows:0');
+select pg_temp.expect('empty invoice rejected', pg_temp.repw('invoices:hard2', '{"rep":"محمد","type":"sale","pay":"credit","lines":[]}'), 'denied');
+select pg_temp.expect('malformed price rejected', pg_temp.repw('invoices:hard3', '{"rep":"محمد","type":"sale","pay":"credit","lines":[{"qty":1,"price":"oops"}]}'), 'denied');
+select pg_temp.expect('nonfinite quantity rejected', pg_temp.repw('invoices:hard4', '{"rep":"محمد","type":"sale","pay":"credit","lines":[{"qty":"NaN","price":100}]}'), 'denied');
+select pg_temp.expect('invalid FX rejected', pg_temp.repw('invoices:hard5', '{"rep":"محمد","type":"sale","pay":"credit","cur":"fx","rate":0,"lines":[{"qty":1,"price":100}]}'), 'denied');
+select pg_temp.expect('invalid discount rejected', pg_temp.repw('invoices:hard6', '{"rep":"محمد","type":"sale","pay":"credit","discount":"oops","lines":[{"qty":1,"price":100}]}'), 'denied');
 select pg_temp.expect('owner still writes anything', pg_temp.run('boss', $$insert into records(company_id,kind,id,data) values ('11111111-1111-1111-1111-111111111111','invoices','k17','{"type":"purchase","pay":"cash","cashAcc":"cash","lines":[]}')$$), 'rows:1');
 
 -- الاشتراكات: تجربة شهر، وبعدها للقراءة بس (ما بينمسح شي)
