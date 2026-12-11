@@ -16,7 +16,13 @@ const loadXlsx = () => window.XLSX ? Promise.resolve() : new Promise((ok, bad) =
 // النسخة الكاملة كـ .txt (منها بترجّع كل شي) + جداول CSV بتنفتح بالإكسل وGoogle Sheets
 const toCsv = rows => {
   if (!rows.length) return '\ufeff';
-  const cols = Object.keys(rows[0]), q = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  // Protect spreadsheets from executing customer/item text as a formula.
+  // Keep actual numeric amounts numeric (including negative balances).
+  const cols = Object.keys(rows[0]), q = v => {
+    let t = String(v ?? '');
+    if (typeof v === 'string' && (/^[\s\uFEFF]*[=+\-@＝＋－＠]/u.test(t) || /^[\t\r\n]/.test(t))) t = "'" + t;
+    return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
   return '\ufeff' + [cols.map(q).join(','), ...rows.map(r => cols.map(c => q(r[c])).join(','))].join('\r\n');
 };
 function backupData() {
