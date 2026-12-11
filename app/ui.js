@@ -29,7 +29,16 @@ function modal(title, body, { onSave, saveText = 'حفظ', closeText = 'إغلا
   f.onsubmit = e => {
     e.preventDefault();
     if (!f.checkValidity()) { f.reportValidity(); return; }
-    if (onSave && onSave(Object.fromEntries(new FormData(f)), f) !== false) d.close();
+    if (!onSave || window.__savingDocument || f.dataset.saving) return;
+    const finish = ok => { if (ok !== false && d.open && f.isConnected) d.close(); };
+    const result = onSave(Object.fromEntries(new FormData(f)), f);
+    if (result && typeof result.then === 'function') {
+      f.dataset.saving = '1';
+      const submit = $('button:not([type]),button[type=submit]', f);
+      if (submit) submit.disabled = true;
+      Promise.resolve(result).then(finish, err => toast('تعذّر حفظ العملية: ' + (err && err.message || err), 1))
+        .finally(() => { delete f.dataset.saving; if (submit) submit.disabled = false; });
+    } else finish(result);
   };
   $$('[data-close]', d).forEach(b => (b.onclick = () => d.close()));
   d.showModal();
@@ -77,7 +86,7 @@ function dropRoom(inp, need = 200) {
 function onAct(view, map) {
   view.onclick = e => {
     const b = e.target.closest('[data-act]');
-    if (!b || !view.contains(b)) return;
+    if (!b || !view.contains(b) || window.__savingDocument) return;
     const fn = map[b.dataset.act];
     if (fn) { e.preventDefault(); fn(b.dataset.id, b, e); }
   };
@@ -383,6 +392,7 @@ document.addEventListener('focusin', e => { if (e.target.matches && e.target.mat
 document.addEventListener('focusout', () => setTimeout(() => { const a = document.activeElement; if (!(a && a.matches && a.matches(KB_IN))) document.body.classList.remove('kb'); }, 60));
 
 function route() {
+  if (window.__savingDocument) { if (location.hash !== curHash) history.replaceState(null, '', curHash || '#/'); return; }
   { const n = fixOrphans(); if (n) setTimeout(() => toast(`👤 ${n} فاتورة/سند من المندوب كانت على زبون جديد لم يصلك — نُقلت إلى «${WALKIN_NAME}»`), 600); }
   if (leaveGuard && location.hash !== curHash && leaveGuard.dirty()) {
     const target = location.hash; history.pushState(null, '', curHash); leaveGuard.ask(target); return;
