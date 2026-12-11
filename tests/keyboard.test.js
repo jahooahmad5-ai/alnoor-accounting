@@ -23,6 +23,36 @@ const VIS = 430; // المساحة الظاهرة فوق الكيبورد (ال�
 
 module.exports = [
   {
+    name: 'dashboard resize frame queued before navigation cannot touch a replaced view',
+    fn: async base => {
+      const p=await page(base,{cloud:OWNER,init:fakeVV});
+      try {
+        await p.waitForSelector('#chart');
+        await p.evaluate(()=>{
+          const view=$('#view'), box=$('#chart',view), Native=window.ResizeObserver, nativeRAF=window.requestAnimationFrame;
+          const nativeCancel=window.cancelAnimationFrame;
+          let callback, frame, width=box.clientWidth;
+          Object.defineProperty(box,'clientWidth',{configurable:true,get:()=>width});
+          try {
+            window.ResizeObserver=class {constructor(cb){callback=cb;} observe(){} disconnect(){}};
+            window.requestAnimationFrame=cb=>{frame=cb;return 1;};
+            window.cancelAnimationFrame=()=>{};
+            dashChart(view,dashData());
+            width+=10;callback();
+            if(typeof frame!=='function') throw new Error('resize frame was not queued');
+            // Replace the page content exactly as routing does, before the queued frame fires.
+            view.innerHTML='<div id="qa-next">new view</div>';
+            frame();
+            if(!$('#qa-next',view)) throw new Error('stale callback changed the new view');
+          } finally {
+            window.ResizeObserver=Native;window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;
+          }
+        });
+        assert.deepStrictEqual(p.errors,[]);
+      } finally {await p.context().close();}
+    }
+  },
+  {
     name: 'نافذة «اختر العميل»: الكيبورد طلع ← النافذة بتنطلع لأول المساحة الظاهرة وآخر خيار بالقائمة بيوصله التمرير فوق الكيبورد',
     fn: async base => {
       const p = await page(base, { cloud: OWNER, init: fakeVV });

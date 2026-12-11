@@ -294,14 +294,18 @@ const chartTable = pts => table(['الفترة', 'المبيعات', 'ربح ا�
   `<tr><td>${esc(p.tip)}</td><td class="n">${fmt(p.s)}</td><td class="n ${p.g < 0 ? 'neg' : ''}">${fmt(p.g)}</td><td class="n ${p.n < 0 ? 'neg' : ''}">${fmt(p.n)}</td></tr>`).join(''), '', 'chart-tbl');
 let dashRO = null;
 function dashChart(view, D) {
-  const box = $('#chart', view); if (!box) return;
+  const box = $('#chart', view), sumBox = $('#chartSum', view), tableBox = $('#chartTblBox', view), tb = $('#chartTbl', view);
+  if (!box || !sumBox || !tableBox || !tb) return;
+  const active = () => box.isConnected && view.contains(box) && view.contains(sumBox) && view.contains(tableBox);
   const RK = 'daftar_dash_range';
   let range = ['7', '30', '12'].includes(localStorage.getItem(RK)) ? localStorage.getItem(RK) : '30';
   const paint = () => {
+    // A queued resize frame can run after navigation or a fresh dashboard render.
+    if (!active()) return;
     const pts = chartPoints(D, range), C = esc(cur());
     const tot = pts.reduce((a, p) => ({ s: a.s + p.s, g: a.g + p.g, n: a.n + p.n }), { s: 0, g: 0, n: 0 });
     const mg = tot.s > 0 ? Math.round((tot.g / tot.s) * 100) : 0;
-    $('#chartSum', view).innerHTML = `<div><span>المبيعات</span><b><span dir="ltr">${fmt0(tot.s)}</span> <small>${C}</small></b></div>
+    sumBox.innerHTML = `<div><span>المبيعات</span><b><span dir="ltr">${fmt0(tot.s)}</span> <small>${C}</small></b></div>
       <div><span>ربح البضاعة</span><b class="${tot.g < 0 ? 'neg' : ''}" dir="ltr">${fmt0(tot.g)}</b></div>
       <div><span>صافي الربح</span><b class="${tot.n < 0 ? 'neg' : ''}" dir="ltr">${fmt0(tot.n)}</b></div>
       <div><span>هامش الربح</span><b dir="ltr">${mg}%</b></div>`;
@@ -309,21 +313,21 @@ function dashChart(view, D) {
     box.setAttribute('aria-label', `المبيعات وربح البضاعة — ${range === '12' ? 'آخر 12 شهراً' : `آخر ${range} يوماً`}. استعمل الأسهم للتنقّل بين الأيام.`);
     if (!tot.s && !tot.g) { box.innerHTML = `<div class="chart-empty">${ico('chart')}<span>لا توجد مبيعات في هذه الفترة بعد</span></div>`; }
     else drawChart(box, pts);
-    $('#chartTblBox', view).innerHTML = chartTable(pts);
+    tableBox.innerHTML = chartTable(pts);
   };
   $$('#rangeSeg button', view).forEach(b => (b.onclick = () => { range = b.dataset.r; localStorage.setItem(RK, range); paint(); }));
-  const tb = $('#chartTbl', view);
-  tb.onclick = () => { const on = tb.getAttribute('aria-pressed') !== 'true'; tb.setAttribute('aria-pressed', on); $('#chartTblBox', view).hidden = !on; box.hidden = on; if (!on) paint(); };
+  tb.onclick = () => { if (!active()) return; const on = tb.getAttribute('aria-pressed') !== 'true'; tb.setAttribute('aria-pressed', on); tableBox.hidden = !on; box.hidden = on; if (!on) paint(); };
   paint();
   if (dashRO) dashRO.disconnect();
   if (window.ResizeObserver) {
     let w = box.clientWidth, raf = 0;
-    dashRO = new ResizeObserver(() => {
-      if (!box.isConnected) { dashRO.disconnect(); return; }
+    const observer = new ResizeObserver(() => {
+      if (!active()) { cancelAnimationFrame(raf); observer.disconnect(); return; }
       if (Math.abs(box.clientWidth - w) < 2 || box.hidden) return;
       w = box.clientWidth; cancelAnimationFrame(raf); raf = requestAnimationFrame(paint);
     });
-    dashRO.observe(box);
+    dashRO = observer;
+    observer.observe(box);
   }
 }
 // بطاقة رقم بلوحة التحكم: العنوان والأيقونة، الرقم، وسطر صغير تحته (مقارنة أو تفاصيل)
