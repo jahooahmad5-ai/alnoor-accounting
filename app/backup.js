@@ -30,12 +30,12 @@ function backupData() {
 // مسح كل بيانات الشركة من هالموبايل (المندوب الموقوف، أو «خروج ومسح»)
 // keepPos: موبايل نقطة بيع منخلّيه نقطة بيع (بيقدر يبعت طلب تفعيل من جديد) بس بلا بيانات
 async function wipeLocalData(keepPos) {
-  db = seed(); _eng = null; _acc = null;
-  try {
-    const j = JSON.stringify(db);
-    if (window.Store) { Store.write(j); await Store.flush(); for (const k of await Store.keys('bak:')) await Store.del(k); }
-    else localStorage.setItem(KEY, j);
-  } catch (e) { /* */ }
+  const empty = seed(), j = JSON.stringify(empty);
+  if (window.Store) {
+    if (!(await Store.write(j))) throw new Error('تعذّر حفظ حالة الجهاز — لم تُحذف النسخ الاحتياطية');
+  } else localStorage.setItem(KEY, j);
+  db = empty; _eng = null; _acc = null;
+  if (window.Store) { for (const k of await Store.keys('bak:')) await Store.del(k); }
   try {
     Object.keys(localStorage).filter(k => /^daftar_draft|^daftar_last_backup$|^daftar_pos_reps$/.test(k) || (!keepPos && /^daftar_(pos_device|rep_name)$/.test(k))).forEach(k => localStorage.removeItem(k));
   } catch (e) { /* */ }
@@ -56,8 +56,20 @@ async function autoBackup(force) {
 }
 // نسخة «قبل آخر رجوع»: قبل أي شي بيستبدل كل البيانات (رجوع لنسخة، استعادة ملف، بيانات تجريبية، مسح الكل)
 async function snapshotPre() {
-  if (!(window.Store && Store.info().idb)) return;
-  try { await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db })); } catch (e) { /* */ }
+  if (!(window.Store && Store.info().idb)) {
+    toast('لا يمكن ضمان نسخة احتياطية قبل الاستبدال — نزّل نسخة من بياناتك أولاً', 1);
+    return false;
+  }
+  try {
+    await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
+    return true;
+  } catch (e) { toast('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات', 1); return false; }
+}
+function validBackup(d) {
+  if (!d || typeof d !== 'object' || !Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return false;
+  return ['items','groups','vouchers','entries','transfers'].every(k => d[k] === undefined || Array.isArray(d[k]))
+    && (d.settings === undefined || !!d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings))
+    && (d.seq === undefined || !!d.seq && typeof d.seq === 'object' && !Array.isArray(d.seq));
 }
 async function autoBackupList() {
   if (!bkOk()) return [];
@@ -93,9 +105,13 @@ async function autoBackupCard(el) {
     if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
     b.disabled = true;
     try {
-      if (it.k !== 'bak:pre') await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
+      if (!canSaveDocument()) { b.disabled = false; return; }
       const d = JSON.parse(it.raw).db, sd = seed();
-      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+      if (!validBackup(d)) throw new Error('النسخة تالفة');
+      // Keep the current database, even when returning to the last restore point.
+      if (!(await snapshotPre())) { b.disabled = false; return; }
+      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
+      if (!(await saveConfirmed())) { b.disabled = false; return; }
       toast('✓ رجعت البيانات ل' + label); go('#/');
     } catch (err) { toast('تعذّر الاسترجاع: ' + (err && err.message || err), 1); b.disabled = false; }
   };
@@ -140,10 +156,11 @@ async function cloudBackupCard(el) {
       const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
       return;
     }
-    if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return toast('النسخة تالفة', 1);
+    if (!validBackup(d)) return toast('النسخة تالفة', 1);
     if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها من «قبل آخر استرجاع»)\n\nمتابعة؟`)) return;
-    await snapshotPre();
-    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+    if (!canSaveDocument() || !(await snapshotPre())) return;
+    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
+    if (!(await saveConfirmed())) return;
     toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };
 }
