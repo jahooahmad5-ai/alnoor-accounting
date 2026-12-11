@@ -29,16 +29,19 @@ const Cloud = (() => {
     return m;
   }
   function track() {
-    if (window.__tabInactive) return;
+    if (window.__tabInactive) return false;
     const now = recs();
+    let durable = true;
     // منسجّل التغييرات حتى لو انتهى تسجيل الدخول (الشركة لسا مربوطة) — هيك بترتفع أول ما ترجع تسجّل دخول
     if (snap && configured() && st.company) {
       // منسجّل وقت أول تغيير ما ارتفع (حتى ننبّه إذا طوّل)
       for (const k in now) if (now[k] !== snap[k]) st.dirty[k] = st.dirty[k] || Date.now();
       for (const k in snap) if (!(k in now)) st.dirty[k] = st.dirty[k] || Date.now();
-      saveSt(); if (linked()) schedule(1500);
+      durable = saveSt(); if (linked()) schedule(1500);
     }
     snap = now; pill();
+    if (!durable) toast('تعذّر حفظ قائمة المزامنة — لا تغلق البرنامج قبل إعادة الحفظ', 1);
+    return durable;
   }
   function markAllDirty() { st.dirty = {}; Object.keys(recs()).forEach(k => (st.dirty[k] = 1)); saveSt(); }
 
@@ -90,6 +93,7 @@ const Cloud = (() => {
   async function push() {
     if (expired()) return; // الاشتراك خلص: السيرفر رح يرفض — منخلّي التعديلات لحتى يتجدد
     if (window.Store && (await Store.flush()) === false) throw new Error('تعذّر تأكيد الحفظ على الجهاز — لم تُرفع التغييرات بعد');
+    if (!saveSt()) throw new Error('تعذّر حفظ قائمة المزامنة على الجهاز');
     // موبايل المندوب (وضع البيّاع) بيرفع فواتيره وسنداتها بس — ما بيلمس المواد ولا الحسابات ولا الإعدادات
     // (هيك ما بيرجّع سعر قديم فوق تعديلات المدير)
     if (typeof isSeller === 'function' && isSeller()) {
@@ -286,6 +290,7 @@ const Cloud = (() => {
         q += `&updated_at=gt.${encodeURIComponent(s)}`;
       }
       const rows = await http(q);
+      if (window.__savingDocument) { pullNeedsWrite = pullNeedsWrite || changed; throw new Error('تأجل التنزيل إلى ما بعد حفظ المستند'); }
       for (const r of rows) {
         if (r.kind === 'seq') remoteSeq = r.data;
         if (seen && r.kind === 'accounts' && !r.deleted) seen.add(r.id);
@@ -379,6 +384,7 @@ const Cloud = (() => {
     let row = null;
     try {
       const l = await http('/rest/v1/collectors?select=name,accounts&company_id=eq.' + encodeURIComponent(st.company) + '&user_id=eq.' + encodeURIComponent(st.session.uid || ''));
+      if (window.__savingDocument) return false;
       row = Array.isArray(l) && l[0] ? { name: String(l[0].name || ''), accounts: (Array.isArray(l[0].accounts) ? l[0].accounts : []).map(String).sort() } : null;
     } catch (e) { if (e.status === 404 || /collectors|Could not find|does not exist|جداول قاعدة البيانات/i.test(e.message)) return false; else throw e; } // الجدول لسا ما انعمل: مندوب عادي
     const sig = row ? JSON.stringify(row) : '';
@@ -412,6 +418,7 @@ const Cloud = (() => {
       // موبايل مندوب: إذا المدير وقّفه (ما عاد عضو بالشركة) منمسح بيانات الشركة من الموبايل كلها
       if (!st.owner) {
         const l = await http('/rest/v1/companies?select=id&id=eq.' + encodeURIComponent(st.company));
+        if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
         const member = Array.isArray(l) && l.length > 0;
         if (member && st.relink) { st.relink = 0; st.lastPull = null; saveSt(); toast('✓ أُعيد تفعيل هذا الجهاز — جارٍ رفع المبيعات'); }
         if (Array.isArray(l) && !member) {
@@ -593,7 +600,11 @@ const Cloud = (() => {
           await http('/rest/v1/companies', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, name }) });
           // محل جديد بيبلّش فاضي: ولا شي من بيانات محل تاني كان على هالموبايل بيرتفع لعنده
           // (تسجيل الخروج ما بيمسح الموبايل) — وبنحفظ نسخة «قبل آخر رجوع» احتياط
-          if (gate) { if (typeof snapshotPre === 'function') await snapshotPre(); db = seed(); db.settings.company = name; save(); }
+          if (gate) {
+            if (typeof snapshotPre === 'function' && !(await snapshotPre())) throw new Error('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات');
+            db = seed(); db.settings.company = name;
+            if (!(await save())) throw new Error('تعذّر حفظ الشركة على الجهاز');
+          }
           Object.assign(st, { company: id, companyName: name, owner: true, lastPull: null, paidUntil: null }); markAllDirty();
           snap = recs(); await sync(true);
           if (gate) ownerHere(); else rerender();
@@ -682,8 +693,13 @@ const Cloud = (() => {
     try {
       if (!st.owner) await collCheck(); // محصّل ديون؟ منعرف قبل التنزيل
       await pull();
-      if (!db.accounts.length) { db = { ...seed(), settings: { ...seed().settings, ...db.settings } }; markAllDirty(); }
-      { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(DBKEY, j); } _eng = null; _acc = null; snap = recs();
+      if (!db.accounts.length && st.owner) {
+        // An incomplete chart of accounts must not erase already downloaded documents.
+        db.accounts = seed().accounts;
+        db.settings = { ...seed().settings, ...db.settings };
+        markAllDirty();
+      }
+      { const j = JSON.stringify(db); if (window.Store) { if (!(await Store.write(j))) throw new Error('تعذّر حفظ بيانات الشركة'); } else localStorage.setItem(DBKEY, j); } _eng = null; _acc = null; snap = recs();
       $('#coName').textContent = db.settings.company;
       // مبيعات كانت محفوظة من قبل ما ينوقف هالموبايل: بترجع وبترتفع هلق
       const sx = readStash();
