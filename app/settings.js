@@ -49,7 +49,10 @@ V.settings = (id, q, view) => {
   </div>
   <div class="card"><h3>أرشيف الفترة المحاسبية</h3>
     <p class="muted">تنزيل صورة ثابتة للقيود والأرصدة وكميات المخزون حتى تاريخ محدد. لا يقفل الفترة ولا يستبدل البيانات، والتكاليف التقديرية مبيّنة فيه. احفظ الملف بمكان آمن.</p>
-    <div class="acts"><input type="date" id="periodThrough" value="${today()}" max="${today()}" aria-label="نهاية الفترة"><button type="button" class="btn" data-act="periodExport">⬇️ تنزيل أرشيف الفترة</button></div>
+    <div class="acts"><input type="date" id="periodThrough" value="${today()}" max="${today()}" aria-label="نهاية الفترة"><button type="button" class="btn" data-act="periodExport">⬇️ تنزيل أرشيف الفترة</button>
+    <label class="btn">مقارنة بأرشيف محفوظ<input type="file" id="periodCompare" accept=".json,application/json" hidden></label></div>
+    <p class="muted">المقارنة للقراءة فقط، ولا تستعيد البيانات أو تقفل الفترة. اختر أرشيفاً موثوقاً لنفس المنشأة؛ تطابق الاسم والعملة لا يثبت هوية المنشأة.</p>
+    <p id="periodCompareResult" role="status"></p>
   </div>
   <div class="card"><h3>أخرى</h3>
     <div class="acts"><button class="btn red" data-act="reset">🗑 مسح كل البيانات</button></div>
@@ -75,6 +78,24 @@ V.settings = (id, q, view) => {
       db.settings.logo = c.toDataURL('image/png'); URL.revokeObjectURL(u); save(); toast('تم حفظ الشعار'); route();
     };
     im.src = u;
+  };
+  $('#periodCompare', view).onchange = async e => {
+    const f=e.target.files[0], result=$('#periodCompareResult',view);
+    e.target.value='';
+    if(!f) return;
+    if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending)) {
+      result.textContent='أكمل المزامنة أولاً قبل مقارنة الأرشيف'; return;
+    }
+    try {
+      const raw=JSON.parse(await f.text());
+      if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending))
+        throw new Error('أكمل المزامنة أولاً قبل مقارنة الأرشيف');
+      const r=comparePeriodArchive(raw);
+      result.textContent=(r.match?'الحقول المقارنة متطابقة':'اختلافات تحتاج مراجعة: '+r.differences.join('، '))+
+        ' | حتى '+r.through+' | عدد الحقول المقارنة: '+r.comparedFields+
+        ' | مشكلات التدقيق الحالية: '+r.currentIssueCount+' | تكاليف تقديرية: '+r.currentEstimateCount+
+        ' | هذه ليست شهادة إقفال أو تحققاً من هوية الملف.';
+    } catch(err) { result.textContent='تعذرت المقارنة: '+(err.message||'ملف غير صالح'); }
   };
   $('#imp', view).onchange = e => {
     const f = e.target.files[0]; if (!f) return;

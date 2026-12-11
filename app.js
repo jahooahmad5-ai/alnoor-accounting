@@ -617,6 +617,40 @@ function periodLedgerSnapshot(through) {
       counts:{invoices:db.invoices.length,vouchers:db.vouchers.length,entries:db.entries.length,transfers:db.transfers.length}});
   } finally {db=current;_eng=cached;_acc=accountsCached;}
 }
+// Compare a previously downloaded review archive with a fresh calculation.
+ // Not an authentication mechanism, restore operation or formal period close.
+function comparePeriodArchive(previous) {
+  const arrays=['accounts','entries','moves','balance','estimated','issues'];
+  if(!previous || previous.format!=='alnoor-period-ledger-v1' ||
+     !arrays.every(k=>Array.isArray(previous[k])) ||
+     !previous.stock || typeof previous.stock!=='object' || Array.isArray(previous.stock) ||
+     !previous.counts || typeof previous.counts!=='object' || Array.isArray(previous.counts) ||
+     typeof previous.company!=='string' || typeof previous.currency!=='string')
+    throw new Error('اختر ملف أرشيف فترة محاسبية صالحاً، وليس نسخة استعادة');
+  const current=periodLedgerSnapshot(previous.through);
+  if(previous.company!==current.company || previous.currency!==current.currency)
+    throw new Error('اسم المنشأة أو العملة لا يطابق الأرشيف؛ تحقق من الملف');
+  // Object property order and top-level record order are not accounting differences.
+  // Keep nested arrays ordered, except for journal lines which are unordered postings.
+  const canonical=x=>Array.isArray(x)?x.map(canonical):x!==null&&typeof x==='object'?
+    Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
+  const encode=x=>JSON.stringify(canonical(x));
+  const unordered=xs=>xs.map(encode).sort();
+  const normalized=(key,x)=>{
+    if(key==='entries') return unordered(x.map(e=>{
+      if(!e || !Array.isArray(e.lines)) throw new Error('قيد غير صالح في ملف الأرشيف');
+      return {...e,lines:unordered(e.lines)};
+    }));
+    return Array.isArray(x)?unordered(x):canonical(x);
+  };
+  const labels={accounts:'دليل الحسابات',entries:'القيود',moves:'حركات المخزون',balance:'الأرصدة',
+    stock:'المخزون',estimated:'التكاليف التقديرية',issues:'مشكلات التدقيق',counts:'عدد المستندات',inventoryReview:'مطابقة قيمة المخزون'};
+  // Older exports lack inventoryReview; core fields can still be compared.
+  const keys=[...arrays,'stock','counts',...(previous.inventoryReview?['inventoryReview']:[])];
+  const differences=keys.filter(k=>JSON.stringify(normalized(k,previous[k]))!==JSON.stringify(normalized(k,current[k])));
+  return {through:current.through,match:!differences.length,differences:differences.map(k=>labels[k]),
+    comparedFields:keys.length,currentIssueCount:current.issues.length,currentEstimateCount:current.estimated.length};
+}
 function sums(from, to) {
   const all = !from && !to, E = all ? engine() : null;
   if (all && E.tot) return E.tot;
