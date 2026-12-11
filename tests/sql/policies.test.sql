@@ -222,3 +222,23 @@ select pg_temp.expect('admin extends a year', pg_temp.run('x', pg_temp.c1($$sele
 select pg_temp.expect('renewed: owner writes again', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','items','exp3','{}')$$)), 'rows:1');
 select pg_temp.expect('admin sets unlimited', pg_temp.run('x', pg_temp.c1($$select admin_set_until('C1', null)$$)), 'ok');
 select pg_temp.expect('unlimited: rep sells', pg_temp.repw('invoices:exp4', '{"rep":"محمد","type":"sale","pay":"credit","lines":[{"qty":1,"price":100}]}'), 'rows:1');
+
+
+-- New controls are additive: no company has a closed period by default.
+select pg_temp.expect('no automatic period closing', (select count(*)::text from company_periods), '0');
+select pg_temp.expect('owner inserts historical document before explicit close', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_doc','{"date":"2026-01-15","amount":100}')$$)), 'rows:1');
+select pg_temp.expect('owner edits audited document', pg_temp.run('boss', pg_temp.c1($$update records set data='{"date":"2026-01-15","amount":120}' where company_id='C1' and id='audit_doc'$$)), 'rows:1');
+select pg_temp.expect('audit captures old and new values', pg_temp.run('boss', $$select (old_data->>'amount') || ':' || (new_data->>'amount') from record_audit where record_id='audit_doc' and operation='update'$$), '100:120');
+select pg_temp.expect('audit identifies acting user', pg_temp.run('boss', $$select actor::text from record_audit where record_id='audit_doc' and operation='update'$$), '00000000-0000-0000-0000-00000000000a');
+select pg_temp.expect('rep cannot see audit', pg_temp.run('rep', $$select count(*)::text from record_audit$$), '0');
+select pg_temp.expect('stranger cannot see company audit', pg_temp.run('x', $$select count(*)::text from record_audit where record_id='audit_doc'$$), '0');
+select pg_temp.expect('owner cannot erase audit', pg_temp.run('boss', $$delete from record_audit where record_id='audit_doc'$$), 'denied');
+select pg_temp.expect('representative cannot close period', pg_temp.run('rep', pg_temp.c1($$select close_accounting_period('C1','2026-01-31')::text$$)), 'denied');
+select pg_temp.expect('owner can explicitly close period', pg_temp.run('boss', pg_temp.c1($$select close_accounting_period('C1','2026-01-31')::text$$)), '2026-01-31');
+select pg_temp.expect('closed invoice cannot be altered', pg_temp.run('boss', pg_temp.c1($$update records set data='{"date":"2026-01-15","amount":999}' where company_id='C1' and id='audit_doc'$$)), 'denied');
+select pg_temp.expect('closed invoice cannot be deleted', pg_temp.run('boss', pg_temp.c1($$delete from records where company_id='C1' and id='audit_doc'$$)), 'denied');
+select pg_temp.expect('closed invoice is unchanged', (select data->>'amount' from records where id='audit_doc'), '120');
+select pg_temp.expect('new invoice in closed period denied', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_old','{"date":"2026-01-31"}')$$)), 'denied');
+select pg_temp.expect('new invoice in open period allowed', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_new','{"date":"2026-02-01"}')$$)), 'rows:1');
+select pg_temp.expect('cannot move open invoice into closed period', pg_temp.run('boss', pg_temp.c1($$update records set data='{"date":"2026-01-31"}' where company_id='C1' and id='audit_new'$$)), 'denied');
+select pg_temp.expect('cannot reopen period through close RPC', pg_temp.run('boss', pg_temp.c1($$select close_accounting_period('C1','2026-01-01')::text$$)), 'denied');
