@@ -11,7 +11,16 @@ const APP_VERSION = '7.62';
 /* ------------------------- أدوات عامة ------------------------- */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const uid = () => {
+  // IDs are opaque and already used by the cloud as record keys. Keep legacy IDs unchanged.
+  if (globalThis.crypto && typeof crypto.getRandomValues === 'function') {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+  }
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+};
+// The immutable record ID is the printable reference; the sequential number remains a separate field.
+const documentRef = d => d && typeof d.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(d.id) ? d.id : '';
+const documentNumberHistory = d => Array.isArray(d?.previousNos) ? d.previousNos.filter(n => Number.isSafeInteger(n) && n > 0) : [];
 const AR_DIG = '٠١٢٣٤٥٦٧٨٩';
 const num = v => {
   if (typeof v === 'number') return isFinite(v) ? v : 0; // الأرقام الجاهزة دغري (أسرع بكتير)
