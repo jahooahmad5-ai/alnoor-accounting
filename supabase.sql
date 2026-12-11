@@ -636,3 +636,134 @@ revoke execute on function public.guard_accounting_period() from public, anon, a
 drop trigger if exists records_period_guard on public.records;
 create trigger records_period_guard before insert or update or delete on public.records
   for each row execute function public.guard_accounting_period();
+
+
+-- ===================== ضوابط إضافية اختيارية (غير مفعّلة افتراضياً) =====================
+create table if not exists public.company_write_controls (
+  company_id uuid primary key references public.companies(id) on delete cascade,
+  review_prices boolean not null default false,
+  changed_by uuid,
+  changed_at timestamptz not null default clock_timestamp()
+);
+alter table public.company_write_controls enable row level security;
+revoke all on public.company_write_controls from public, anon, authenticated;
+grant select on public.company_write_controls to authenticated;
+drop policy if exists write_controls_owner_read on public.company_write_controls;
+create policy write_controls_owner_read on public.company_write_controls for select to authenticated
+  using(public.is_owner(company_id));
+
+create or replace function public.set_price_review(p_company uuid,p_enabled boolean) returns boolean
+language plpgsql security definer set search_path=pg_catalog,public as $review$
+begin
+  if not public.is_owner(p_company) or p_enabled is null then raise insufficient_privilege; end if;
+  insert into public.company_write_controls(company_id,review_prices,changed_by)
+    values(p_company,p_enabled,auth.uid())
+  on conflict(company_id) do update set review_prices=excluded.review_prices,changed_by=excluded.changed_by,changed_at=clock_timestamp();
+  return p_enabled;
+end $review$;
+revoke execute on function public.set_price_review(uuid,boolean) from public,anon;
+grant execute on function public.set_price_review(uuid,boolean) to authenticated;
+
+-- Validate against the server's CURRENT catalog. This does not claim that an offline
+-- sale was invalid at the time of sale. A rejected record is retained in the review
+-- queue by the upgraded client, and the owner may approve it unchanged.
+create or replace function public.check_rep_price(c uuid,d jsonb) returns boolean
+language plpgsql security definer stable set search_path=pg_catalog,public as $review$
+declare l jsonb; gross numeric:=0; qty numeric; price numeric; rate numeric; discount numeric; addition numeric; factor numeric; sp numeric;
+begin
+  if jsonb_typeof(d->'lines') is distinct from 'array' or jsonb_array_length(d->'lines')=0 then return false; end if;
+  rate:=case when d->>'cur'='fx' then public.jnum(d->>'rate') else 1 end;
+  if rate is null or rate<=0 then return false; end if;
+  for l in select * from jsonb_array_elements(d->'lines') loop
+    qty:=public.jnum(l->>'qty'); price:=public.jnum(l->>'price');
+    if qty is null or qty<=0 or price is null or price<0 then return false; end if;
+    gross:=gross+qty*price;
+  end loop;
+  discount:=coalesce(public.jnum(d->>'discount'),0); addition:=coalesce(public.jnum(d->>'addition'),0);
+  factor:=case when gross>0 then (gross-discount+addition)/gross else 1 end;
+  for l in select * from jsonb_array_elements(d->'lines') loop
+    select public.jnum(r.data->>'sellPrice') into sp from public.records r
+      where r.company_id=c and r.kind='items' and r.id=l->>'item' and not r.deleted;
+    if not found then return false; end if;
+    if sp>0 then
+      price:=public.jnum(l->>'price')*rate;
+      if price>round(sp*1.15,2)+0.001 or round(price*factor,2)<round(sp*0.85,2)-0.001 then return false; end if;
+    end if;
+  end loop;
+  return true;
+exception when others then return false;
+end $review$;
+revoke execute on function public.check_rep_price(uuid,jsonb) from public,anon,authenticated;
+
+create or replace function public.guard_price_review() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $review$
+declare prior jsonb;
+begin
+  if new.kind<>'invoices' or new.deleted or new.data->>'type' is distinct from 'sale' or public.is_owner(new.company_id) then return new; end if;
+  if not exists(select 1 from public.company_write_controls where company_id=new.company_id and review_prices) then return new; end if;
+  if tg_op='UPDATE' then prior:=old.data;
+  else select data into prior from public.records where company_id=new.company_id and kind=new.kind and id=new.id and not deleted; end if;
+  -- Metadata-only edits and identical retries are not new pricing decisions.
+  if prior is not null and jsonb_build_array(prior->'lines',prior->'cur',prior->'rate',prior->'discount',prior->'addition')
+    is not distinct from jsonb_build_array(new.data->'lines',new.data->'cur',new.data->'rate',new.data->'discount',new.data->'addition') then return new; end if;
+  if not public.check_rep_price(new.company_id,new.data) then
+    raise exception using errcode='42501',message='price review: current catalog differs; manager review required';
+  end if;
+  return new;
+end $review$;
+revoke execute on function public.guard_price_review() from public,anon,authenticated;
+drop trigger if exists records_price_review on public.records;
+create trigger records_price_review before insert or update on public.records for each row execute function public.guard_price_review();
+
+-- Prevent old or untrusted clients from rewriting a posted cost or the source of a linked return.
+-- This guard is dormant for all documents that have no posting/return linkage.
+create or replace function public.guard_cost_posting() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $cost$
+declare c uuid; rid text; prior jsonb; proposed jsonb; source jsonb; src_id text; item_id text; sold numeric; returned numeric; qty numeric;
+declare metadata text[]:=array['note','waReq','waSent','waSkip','no','nl','previousNos','cp'];
+begin
+  if tg_op='DELETE' then
+    c:=old.company_id; rid:=old.id; prior:=old.data;
+    if old.kind<>'invoices' then return old; end if;
+    -- Allow explicit company removal cascades, but no ordinary posted document deletion.
+    if not exists(select 1 from public.companies where id=c) then return old; end if;
+  else
+    c:=new.company_id; rid:=new.id; proposed:=new.data;
+    if new.kind<>'invoices' then return new; end if;
+    if tg_op='UPDATE' then prior:=old.data;
+    else select data into prior from public.records where company_id=c and kind='invoices' and id=rid; end if;
+  end if;
+  if (prior ? 'costPosting') or exists(select 1 from public.records r where r.company_id=c and r.kind='invoices' and not r.deleted and r.data->>'returnOf'=rid) then
+    if tg_op='DELETE' then raise exception 'posted or linked invoice cannot be deleted'; end if;
+    if new.deleted or (prior-metadata) is distinct from (proposed-metadata) then raise exception 'posted or linked invoice financial fields are immutable'; end if;
+    return new;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  if not (coalesce(proposed,'{}'::jsonb) ?| array['costPosting','returnOf']) then return new; end if;
+  if not public.is_owner(c) then raise insufficient_privilege; end if;
+  if prior is not null then raise exception 'posting cannot be retrofitted to an existing invoice'; end if;
+  if new.deleted or proposed->>'type' not in ('sale','saleReturn') or proposed->'costPosting'->>'version' is distinct from '1' 
+    or jsonb_typeof(proposed->'lines') is distinct from 'array' or jsonb_typeof(proposed->'costPosting'->'costs') is distinct from 'array'
+    or jsonb_array_length(proposed->'lines')<>jsonb_array_length(proposed->'costPosting'->'costs')
+    or jsonb_array_length(proposed->'lines')=0
+    or exists(select 1 from jsonb_array_elements(proposed->'costPosting'->'costs') x where jsonb_typeof(x)<>'number' or (x::text)::numeric<0)
+    then raise exception 'invalid cost posting'; end if;
+  if proposed->>'type'='saleReturn' then
+    src_id:=proposed->>'returnOf';
+    if src_id is null or src_id=rid then raise exception 'missing source sale'; end if;
+    -- Serialize concurrent linked returns by locking the source sale.
+    select data into source from public.records where company_id=c and kind='invoices' and id=src_id and not deleted for update;
+    if source is null or source->>'type' is distinct from 'sale' or coalesce(source->>'party','')<>coalesce(proposed->>'party','')
+      or coalesce(source->>'date','9999')>coalesce(proposed->>'date','') then raise exception 'invalid source sale'; end if;
+    for item_id,qty in select l->>'item',sum(public.jnum(l->>'qty')) from jsonb_array_elements(proposed->'lines') l group by 1 loop
+      select coalesce(sum(public.jnum(l->>'qty')),0) into sold from jsonb_array_elements(source->'lines') l where l->>'item'=item_id;
+      select coalesce(sum(public.jnum(l->>'qty')),0) into returned from public.records r cross join lateral jsonb_array_elements(r.data->'lines') l
+        where r.company_id=c and r.kind='invoices' and not r.deleted and r.id<>rid and r.data->>'returnOf'=src_id and l->>'item'=item_id;
+      if item_id is null or qty is null or qty<=0 or returned+qty>sold then raise exception 'return quantity exceeds original sale'; end if;
+    end loop;
+  elsif proposed ? 'returnOf' then raise exception 'invalid return link'; end if;
+  return new;
+end $cost$;
+revoke execute on function public.guard_cost_posting() from public,anon,authenticated;
+drop trigger if exists records_cost_posting on public.records;
+create trigger records_cost_posting before insert or update or delete on public.records for each row execute function public.guard_cost_posting();
