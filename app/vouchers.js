@@ -105,7 +105,8 @@ V.voucher = (id, q, view) => {
   };
   // 🟢 إرسال السند للزبون عالواتساب (المندوب: بيطلب من المدير يبعته متل الفاتورة)
   const sendWa = d => (isSeller() ? repWaAsk('vouchers', d) : waSendDoc('vouchers', d));
-  const doSave = (andWa, target) => {
+  const doSave = async (andWa, target) => {
+    if (!canSaveDocument()) return;
     const amount = r2(num(v.amount)), R = num(v.rate);
     if (!accId) { toast('اختر الحساب', 1); return pick(); }
     if (amount <= 0) return toast('أدخل مبلغاً صحيحاً', 1);
@@ -116,7 +117,8 @@ V.voucher = (id, q, view) => {
     // تغيّر نوع السند (قبض ↔ دفع): بياخد رقم جديد من سلسلة النوع الجديد (حتى ما يتكرر)
     if (orig) { const nt = orig.type !== type; if (nt) { delete orig.nl; } Object.assign(orig, o, { type }, nt ? newNo(type) : {}); }
     else db.vouchers.push(sv = { id: uid(), type, ...newNo(type), created: Date.now(), ...o });
-    save(); toast(`✅ حُفظ ${type === 'receipt' ? 'سند القبض' : 'سند الدفع'} رقم ${sv.no}`);
+    if (!(await saveConfirmed())) return;
+    toast(`✅ حُفظ ${type === 'receipt' ? 'سند القبض' : 'سند الدفع'} رقم ${sv.no}`);
     leaveGuard = null;
     go(target || '#/voucher/' + sv.id + (custMode ? '?mode=cust' : ''));
     if (andWa) sendWa(sv);
@@ -146,7 +148,7 @@ V.voucher = (id, q, view) => {
     calc: () => { $('[name=amount]', view).focus(); if (window.Calc) Calc.toggle(); },
     share: () => (orig ? voucherPrintAsk(orig) : toast('احفظ السند أولاً', 1)),
     another: () => go('#/voucher/new?type=' + type + mq),
-    del: () => { if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== orig.id); save(); toast('تم الحذف'); leaveGuard = null; go('#/vouchers'); },
+    del: async () => { if (!canSaveDocument() || !confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/vouchers'); },
     settle: () => settleDebt(accId),
     openMv: k => { const [src, ref] = k.split(':'); if (src === 'invoice') go('#/invoice/' + ref); else if (src === 'voucher' && ref !== (orig && orig.id)) go('#/voucher/' + ref); },
   });
@@ -191,7 +193,8 @@ function voucherForm(v, type, preAcc, back) {
   ];
   const f = modal((isR ? 'سند قبض' : 'سند دفع') + (v ? ' رقم ' + v.no : ' جديد'), fields(fl, vals) + '<p class="muted" id="vEq"></p>', {
     extra: v ? `<button type="button" class="btn wa" id="vWa">🟢 واتساب</button>${navigator.bluetooth ? '<button type="button" class="btn" id="vBt">🔵 بلوتوث</button>' : ''}<button type="button" class="btn" id="vRc">🧾 إيصال</button><button type="button" class="btn" id="vPrint">🖨 طباعة</button><button type="button" class="btn red" id="vDel">حذف</button>` : '',
-    onSave: d => {
+    onSave: async d => {
+      if (!canSaveDocument()) return false;
       const amount = r2(num(d.amount)), R = num(d.rate);
       if (amount <= 0) { toast('أدخل مبلغاً صحيحاً', 1); return false; }
       if (!d.acc) { toast('اختر الحساب', 1); return false; }
@@ -199,7 +202,8 @@ function voucherForm(v, type, preAcc, back) {
       const o = { date: d.date, amount, acc: d.acc, cashAcc: d.cashAcc, note: d.note, cur: d.cur, rate: d.cur === 'fx' ? R : '' };
       let nv = null;
       if (v) Object.assign(v, o); else db.vouchers.push(nv = { id: uid(), type, ...newNo(type), created: Date.now(), ...o });
-      save(); toast('تم حفظ السند'); go(back || '#/vouchers?t=' + type);
+      if (!(await saveConfirmed())) return false;
+      toast('تم حفظ السند'); go(back || '#/vouchers?t=' + type);
       if (nv) setTimeout(() => voucherPrintAsk(nv, true), 80);
     },
   });
@@ -212,7 +216,7 @@ function voucherForm(v, type, preAcc, back) {
   };
   f.oninput = f.onchange = upd; upd(); amountOldHint(f);
   if (v) {
-    $('#vDel').onclick = () => { if (isSeller()) return toast('🔒 الحذف غير متاح في وضع البائع', 1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== v.id); save(); $('#dlg').close(); route(); };
+    $('#vDel').onclick = async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف غير متاح في وضع البائع', 1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== v.id); if (!(await saveConfirmed())) return; $('#dlg').close(); route(); };
     $('#vPrint').onclick = () => { $('#dlg').close(); printDoc(voucherHtml(v)); };
     const bt = $('#vBt'); if (bt) bt.onclick = () => { $('#dlg').close(); Receipt.printDirect(v); };
     $('#vRc').onclick = () => { $('#dlg').close(); Receipt.open(v); };
@@ -273,7 +277,8 @@ function sellerReceipt(preAcc) {
     { k: 'note', l: 'البيان', full: 1 },
   ], { cur: 'base', rate: db.settings.rate || '', acc: preAcc || '' }) + `<p class="muted">💰 تُسجَّل في: <b>${esc(box.name)}</b></p>`, {
     saveText: 'حفظ القبض',
-    onSave: d => {
+    onSave: async d => {
+      if (!canSaveDocument()) return false;
       const amount = r2(num(d.amount)), R = num(d.rate);
       if (!d.acc) { toast('اختر الزبون', 1); return false; }
       if (amount <= 0) { toast('أدخل مبلغاً صحيحاً', 1); return false; }
@@ -281,7 +286,7 @@ function sellerReceipt(preAcc) {
       const rp = myRep();
       const v = { id: uid(), type: 'receipt', ...newNo('receipt@' + rp), date: today(), acc: d.acc, cashAcc: box.id, amount, cur: d.cur, rate: d.cur === 'fx' ? R : '', note: d.note || '', rep: rp, created: Date.now() };
       if (db.settings.waAuto === '1') v.waReq = Date.now();
-      db.vouchers.push(v); save(); toast('✓ حُفظ سند القبض');
+      db.vouchers.push(v); if (!(await saveConfirmed())) return false; toast('✓ حُفظ سند القبض');
       setTimeout(() => { route(); voucherPrintAsk(v, true); }, 50);
     },
   });
@@ -371,8 +376,9 @@ V.entry = (id, q, view) => {
   onAct(view, {
     addLine: () => { en.lines.push({ acc: '', dr: '', cr: '', note: '' }); draw(); },
     rm: i => { en.lines.splice(+i, 1); draw(); },
-    del: () => { if (!confirm('حذف القيد؟')) return; db.entries = db.entries.filter(x => x.id !== orig.id); save(); go('#/journal'); },
-    save: () => {
+    del: async () => { if (!canSaveDocument() || !confirm('حذف القيد؟')) return; db.entries = db.entries.filter(x => x.id !== orig.id); if (await saveConfirmed()) go('#/journal'); },
+    save: async () => {
+      if (!canSaveDocument()) return;
       const lines = en.lines.filter(l => l.acc && (num(l.dr) || num(l.cr))).map(l => ({ acc: l.acc, dr: r2(num(l.dr)), cr: r2(num(l.cr)), note: l.note || '' }));
       if (lines.length < 2) return toast('القيد يحتاج سطرين على الأقل', 1);
       const dr = r2(lines.reduce((s, l) => s + l.dr, 0)), cr = r2(lines.reduce((s, l) => s + l.cr, 0));
@@ -381,7 +387,8 @@ V.entry = (id, q, view) => {
       if (!date) return toast('أدخل التاريخ', 1);
       if (orig) Object.assign(orig, { date, desc, lines });
       else db.entries.push({ id: uid(), ...newNo('entry'), date, desc, lines });
-      save(); toast('تم حفظ القيد'); go('#/journal?src=manual');
+      if (!(await saveConfirmed())) return;
+      toast('تم حفظ القيد'); go('#/journal?src=manual');
     },
   });
   draw();
