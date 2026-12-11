@@ -4,7 +4,6 @@ const assert = require('assert');
 const { page, OWNER } = require('./helpers');
 
 const EVIL = '<img src=x onerror="window.__pwned=(window.__pwned||0)+1">';
-const now = () => new Date().toISOString();
 // سجلات «ملغومة» كأنها جاية من موبايل مندوب عبر السحابة
 const badRecords = [
   { kind: 'invoices', id: 'bad1', deleted: false, data: { id: 'bad1', type: 'sale', no: 7, date: '2026-11-24', pay: 'cash', cashAcc: 'cash', party: '', cur: 'base', rate: '', lines: [], discount: 0, rep: EVIL, note: EVIL, created: 1 } },
@@ -19,20 +18,27 @@ module.exports = [
   {
     name: 'بيانات ملغومة جاية من السحابة: ما بتشغّل كود، والغلط منها ما بيوقّف البرنامج',
     fn: async base => {
-      const p = await page(base, { cloud: OWNER });
-      await p.unroute(/supabase\.co/);
-      await p.route(/supabase\.co/, r => (r.request().url().includes('/rest/v1/records') && r.request().method() === 'GET'
-        ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(badRecords.map(x => ({ ...x, updated_at: now() }))) })
-        : p.cloud.handler(r)));
-      await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(400);
+      // Install synthetic records before navigation: the app starts syncing
+      // automatically at boot, and a concurrent manual sync may be a no-op.
+      const p = await page(base, {
+        cloud: {...OWNER,url:'https://aln004-security.supabase.co',key:'synthetic-key'},
+        cloudOpts: {records: badRecords},
+        device: {serviceWorkers:'block'}
+      });
+      try {
+        await p.waitForFunction(()=>!Cloud.info().busy,null,{timeout:10000});
+        await p.evaluate(()=>Cloud.sync(true));
+        await p.waitForFunction(()=>!Cloud.info().busy&&Cloud.info().lastSync&&db.invoices.some(i=>i.id==='bad1'),null,{timeout:10000});
       for (const h of ['#/', '#/invoices', '#/invoice/bad1', '#/vouchers', '#/journal', '#/report/statement?acc=cash']) { await p.go(h); await p.waitForTimeout(150); }
       assert.strictEqual(await p.evaluate(() => window.__pwned || 0), 0, 'الكود المخبّى اشتغل!');
-      const got = await p.evaluate(() => ({ ids: db.invoices.map(i => i.id).sort().join(','), rep: (db.invoices.find(i => i.id === 'bad1') || {}).rep, seq: db.seq.sale, vch: db.vouchers.length }));
+      const got = await p.evaluate(() => ({ ids: db.invoices.map(i => i.id).sort().join(','), rep: (db.invoices.find(i => i.id === 'bad1') || {}).rep, seq: db.seq.sale, goodSeq: db.seq.receipt, vch: db.vouchers.length }));
       assert.strictEqual(got.ids, 'bad1', 'الفواتير الغلط (نوع/رقم/تاريخ/مواد مش صحيحين) لازم تنرفض');
       assert.ok(!/[<>]/.test(got.rep), 'اسم المندوب لازم يتنظّف');
       assert.strictEqual(got.vch, 0, 'السند بتاريخ غلط لازم ينرفض');
-      assert.ok(!(got.seq > 0) || got.seq === 9, 'الترقيم الغلط ما لازم يخرّب');
+      assert.ok(!(got.seq > 0), 'الترقيم الغلط ما لازم يخرّب');
+      assert.strictEqual(got.goodSeq, 5, 'valid sequence must be received from the same payload');
       assert.deepStrictEqual(p.errors, []);
+      } finally { await p.context().close(); }
     },
   },
   {
