@@ -4,6 +4,45 @@ const { page, OWNER, REP } = require('./helpers');
 
 module.exports = [
   {
+    name: 'hardening: stable reference and original number survive duplicate resolution',
+    fn: async base => {
+      const p = await page(base, {cloud:OWNER});
+      const result = await p.evaluate(async () => {
+        const id = uid();
+        const d = {id,type:'receipt',no:99,nl:1,date:today(),acc:'cash',cashAcc:'cash',amount:6,created:2,cur:'base'};
+        db.vouchers.push({id:'hardnumber_server',type:'receipt',no:99,date:today(),acc:'cash',cashAcc:'cash',amount:5,created:1,cur:'base'},d);
+        await save();
+        await Cloud.sync(true);
+        const v = db.vouchers.find(x=>x.id===id);
+        return {id,ref:documentRef(v),number:v.no,old:documentNumberHistory(v),amount:v.amount,printed:voucherHtml(v).includes(id),whatsapp:waVoucherText(v).includes(id)};
+      });
+      assert.match(result.id,/^[0-9a-f]{32}$/);
+      assert.strictEqual(result.ref,result.id);
+      assert.notStrictEqual(result.number,99);
+      assert.deepStrictEqual(result.old,[99]);
+      assert.strictEqual(result.amount,6);
+      assert.ok(result.printed && result.whatsapp);
+      await p.context().close();
+    },
+  },
+  {
+    name: 'hardening: CSV formula-looking text is neutralized; numeric balances stay numeric',
+    fn: async base => {
+      const p = await page(base, {cloud:OWNER});
+      const r = await p.evaluate(() => {
+        const rows=[{name:'=1+1',balance:-5},{name:'  @SUM(1)',balance:7},{name:'أحمد',balance:0}];
+        const before=JSON.stringify(rows),csv=toCsv(rows);
+        return {csv,unchanged:JSON.stringify(rows)===before};
+      });
+      assert.ok(r.csv.includes("'=1+1,-5"));
+      assert.ok(r.csv.includes("'  @SUM(1),7"));
+      assert.ok(r.csv.includes('أحمد,0'));
+      assert.ok(r.unchanged);
+      await p.context().close();
+    },
+  },
+
+  {
     name: 'hardening: unreadable legacy data blocks startup without overwriting existing copies',
     fn: async base => {
       const p = await page(base, { cloud: OWNER });
