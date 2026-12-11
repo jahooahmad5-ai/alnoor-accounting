@@ -173,6 +173,7 @@ create or replace function public.rep_can_write(c uuid, k text, d jsonb) returns
 language plpgsql security definer stable set search_path = public as $$
 declare cn text; ca text[]; coll boolean; g numeric := 0; q numeric; pr numeric; l jsonb; disc numeric; extra numeric;
 begin
+  if not public.is_member(c) then return false; end if;
   select name, accounts into cn, ca from public.collectors where company_id = c and user_id = auth.uid();
   coll := found;
   if k = 'seq' then return true; end if;
@@ -244,6 +245,8 @@ grant select, delete on public.members to authenticated;
 grant select, insert, update, delete on public.records to authenticated;
 revoke execute on function public.add_member(uuid, text) from public, anon;
 grant execute on function public.add_member(uuid, text) to authenticated;
+revoke execute on function public.is_member(uuid) from public, anon;
+revoke execute on function public.is_owner(uuid) from public, anon;
 grant execute on function public.is_member(uuid) to authenticated;
 grant execute on function public.is_owner(uuid) to authenticated;
 
@@ -376,8 +379,11 @@ alter table public.rejected_edits enable row level security;
 -- حدّ: 200 تعديل مرفوض لكل شركة لسا ما انقرّروا (حتى ما حدا يعبّي الجدول)
 create or replace function public.pending_rejects(c uuid) returns integer
 language sql security definer stable set search_path = public as $$
-  select count(*)::integer from public.rejected_edits where company_id = c;
-$$;
+  select case when public.is_member(c) or public.is_owner(c)
+    then (select count(*)::integer from public.rejected_edits where company_id = c)
+    else 0 end;
+$;
+revoke execute on function public.pending_rejects(uuid) from public, anon;
 grant execute on function public.pending_rejects(uuid) to authenticated;
 drop policy if exists rejected_insert on public.rejected_edits;
 create policy rejected_insert on public.rejected_edits for insert to authenticated
@@ -420,6 +426,7 @@ create or replace function public.pending_pos(c uuid) returns integer
 language sql security definer stable set search_path = public as $$
   select count(*)::integer from public.pos_requests where company_id = c and not approved;
 $$;
+revoke execute on function public.pending_pos(uuid) from public, anon;
 grant execute on function public.pending_pos(uuid) to authenticated;
 drop policy if exists pos_req_insert on public.pos_requests;
 create policy pos_req_insert on public.pos_requests for insert to authenticated
@@ -455,8 +462,12 @@ $$;
 
 create or replace function public.company_active(c uuid) returns boolean
 language sql security definer stable set search_path = public as $$
-  select coalesce((select paid_until is null or paid_until > now() from public.companies where id = c), false);
-$$;
+  select case when public.is_member(c) or public.is_owner(c)
+    then coalesce((select paid_until is null or paid_until > now() from public.companies where id = c), false)
+    else false end;
+$;
+revoke execute on function public.company_active(uuid) from public, anon;
+grant execute on function public.company_active(uuid) to authenticated;
 
 -- التاريخ بيحطه السيرفر: شركة جديدة ← شهر تجربة (وإذا صاحبها أخد تجربة قبل ← ما في تجربة تانية)
 -- auth.uid() فاضي = من لوحة Supabase نفسها (مسموح كل شي)
