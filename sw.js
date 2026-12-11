@@ -3,8 +3,8 @@
 // - إذا النت ضعيف أو «متصل بلا إنترنت» (الراوتر شغّال والنت مقطوع): ما منستنى للأبد،
 //   بعد ثانيتين ونص منفتح من الكاش، وبنكمّل التحديث بالخلفية
 // - بعد أول بطء: منفتح من الكاش دغري لدقيقة (هيك ما منستنى عند كل ملف)
-const CACHE = 'daftar-v206';
-const FILES = ['./', 'index.html', 'store.js', 'styles.css', 'fonts/plex-ar-400.woff2', 'fonts/plex-ar-500.woff2', 'fonts/plex-ar-600.woff2', 'fonts/plex-ar-700.woff2', 'fonts/plex-la-400.woff2', 'fonts/plex-la-500.woff2', 'fonts/plex-la-600.woff2', 'fonts/plex-la-700.woff2', 'app.js', 'app/whatsapp.js', 'app/ui.js', 'app/backup.js', 'app/pos.js', 'app/home.js', 'app/parties.js', 'app/items.js', 'app/invoices.js', 'app/vouchers.js', 'app/car.js', 'app/reports.js', 'app/hubs.js', 'app/settings.js', 'cloud.js', 'printer.js', 'import.js', 'order.js', 'voice.js', 'calc.js', 'config.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'lib/xlsx.full.min.js', 'lib/qrcode.js'];
+const CACHE = 'daftar-v207';
+const FILES = ['./', 'index.html', 'store.js', 'styles.css', 'fonts/plex-ar-400.woff2', 'fonts/plex-ar-500.woff2', 'fonts/plex-ar-600.woff2', 'fonts/plex-ar-700.woff2', 'fonts/plex-la-400.woff2', 'fonts/plex-la-500.woff2', 'fonts/plex-la-600.woff2', 'fonts/plex-la-700.woff2', 'app.js', 'app/whatsapp.js', 'app/ui.js', 'app/backup.js', 'app/pos.js', 'app/home.js', 'app/parties.js', 'app/items.js', 'app/invoices.js', 'app/vouchers.js', 'app/car.js', 'app/reports.js', 'app/hubs.js', 'app/settings.js', 'cloud.js', 'printer.js', 'import.js', 'order.js', 'voice.js', 'calc.js', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon.ico', 'favicon.png', 'lib/xlsx.full.min.js', 'lib/qrcode.js'];
 const WAIT = 2500, SLOW_FOR = 60000;
 let slowUntil = 0;
 
