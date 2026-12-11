@@ -73,13 +73,14 @@ V.settings = (id, q, view) => {
   $('#imp', view).onchange = e => {
     const f = e.target.files[0]; if (!f) return;
     const r = new FileReader();
-    r.onload = () => {
+    r.onload = async () => {
       try {
         const d = JSON.parse(r.result);
-        if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) throw 0;
+        if (!validBackup(d)) throw 0;
         if (!confirm('سيتم استبدال كل البيانات الحالية بالنسخة المختارة. متابعة؟')) return;
-        snapshotPre();
-        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save(); toast('تمت الاستعادة'); go('#/');
+        if (!canSaveDocument() || !(await snapshotPre())) return;
+        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
+        if (await saveConfirmed()) { toast('تمت الاستعادة'); go('#/'); }
       } catch (err) { toast('الملف غير صالح', 1); }
     };
     r.readAsText(f);
@@ -96,8 +97,8 @@ V.settings = (id, q, view) => {
       const cloud = !!(window.Cloud && Cloud.info().company);
       if (!confirm('مسح كل البيانات نهائياً؟' + (cloud ? '\n\n⚠️ أنت متصل بالسحابة: ستُحذف بيانات الشركة من السحابة ومن كل الأجهزة (وجهاز المندوب)!' : ''))) return;
       if (prompt('اكتب كلمة: مسح') !== 'مسح') return;
-      await snapshotPre();
-      db = seed(); save(); toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/');
+      if (!canSaveDocument() || !(await snapshotPre())) return;
+      db = seed(); if (await saveConfirmed()) { toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/'); }
     },
   });
 };
@@ -175,8 +176,14 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   // عند وصول نسخة جديدة: إعادة تحميل الصفحة مرة واحدة لتظهر التحديثات
   let reloaded = false; const hadCtrl = !!navigator.serviceWorker.controller;
   // ما منعمل إعادة تحميل وإنت عم تكتب فاتورة أو قيد — منستنى لتطلع منها
-  const busyNow = () => /^#\/(invoice|entry)\//.test(location.hash) || $('#dlg').open;
-  const doReload = () => { if (reloaded) return; if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true }); reloaded = true; location.reload(); };
+  const busyNow = () => window.__savingDocument || /^#\/(invoice|entry|voucher)\//.test(location.hash) || $('#dlg').open;
+  const doReload = async () => {
+    if (reloaded) return;
+    if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true });
+    if (window.Store && (await Store.flush()) === false) return;
+    if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true });
+    reloaded = true; location.reload();
+  };
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadCtrl) return; doReload(); });
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
