@@ -244,3 +244,25 @@ select pg_temp.expect('new invoice in closed period denied', pg_temp.run('boss',
 select pg_temp.expect('new invoice in open period allowed', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_new','{"date":"2026-02-01"}')$$)), 'rows:1');
 select pg_temp.expect('cannot move open invoice into closed period', pg_temp.run('boss', pg_temp.c1($$update records set data='{"date":"2026-01-31"}' where company_id='C1' and id='audit_new'$$)), 'denied');
 select pg_temp.expect('cannot reopen period through close RPC', pg_temp.run('boss', pg_temp.c1($$select close_accounting_period('C1','2026-01-01')::text$$)), 'denied');
+
+
+-- Reapplying schema with populated data must preserve every existing business row.
+create or replace function pg_temp.business_snapshot() returns jsonb language sql stable as $snapshot$
+select jsonb_build_object(
+  'records', (select jsonb_agg(to_jsonb(r) order by company_id,kind,id) from public.records r),
+  'companies', (select jsonb_agg(to_jsonb(c) order by id) from public.companies c),
+  'members', (select jsonb_agg(to_jsonb(m) order by company_id,user_id) from public.members m),
+  'users', (select jsonb_agg(to_jsonb(u) order by id) from auth.users u),
+  'pos', (select jsonb_agg(to_jsonb(p) order by company_id,user_id) from public.pos_requests p),
+  'collectors', (select jsonb_agg(to_jsonb(c) order by company_id,user_id) from public.collectors c),
+  'counters', (select jsonb_agg(to_jsonb(c) order by company_id,key) from public.counters c),
+  'backups', (select jsonb_agg(to_jsonb(b) order by company_id,day) from public.backups b),
+  'rejected', (select jsonb_agg(to_jsonb(r) order by id) from public.rejected_edits r),
+  'audit', (select jsonb_agg(to_jsonb(a) order by audit_id) from public.record_audit a),
+  'periods', (select jsonb_agg(to_jsonb(p) order by company_id) from public.company_periods p)
+)
+$snapshot$;
+create temp table before_schema_reapply as select pg_temp.business_snapshot() as state;
+\ir ../../supabase.sql
+select pg_temp.expect('schema reapply preserves populated business tables byte-for-byte logically',
+  (select (state=pg_temp.business_snapshot())::text from before_schema_reapply), 'true');
