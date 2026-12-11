@@ -153,8 +153,8 @@ function save() {
     else { localStorage.setItem(KEY, j); written = Promise.resolve(true); }
   } catch (e) { toast('تعذّر الحفظ: مساحة التخزين ممتلئة', 1); written = Promise.resolve(false); }
   $('#coName').textContent = db.settings.company;
-  if (window.Cloud) Cloud.track();
-  return Promise.resolve(written).then(ok => ok === true, () => false);
+  const tracked = !window.Cloud || Cloud.track() !== false;
+  return Promise.resolve(written).then(ok => ok === true && tracked, () => false);
 }
 // Financial documents: do not announce success or discard a draft until local storage confirms.
 function canSaveDocument() {
