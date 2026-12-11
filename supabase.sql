@@ -743,18 +743,20 @@ begin
   if not (coalesce(proposed,'{}'::jsonb) ?| array['costPosting','returnOf']) then return new; end if;
   if not public.is_owner(c) then raise insufficient_privilege; end if;
   if prior is not null then raise exception 'posting cannot be retrofitted to an existing invoice'; end if;
-  if new.deleted or proposed->>'type' not in ('sale','saleReturn') or proposed->'costPosting'->>'version' is distinct from '1' 
+  if new.deleted or proposed->>'type' not in ('sale','saleReturn','purchaseReturn') or proposed->'costPosting'->>'version' is distinct from '1' 
     or jsonb_typeof(proposed->'lines') is distinct from 'array' or jsonb_typeof(proposed->'costPosting'->'costs') is distinct from 'array'
     or jsonb_array_length(proposed->'lines')<>jsonb_array_length(proposed->'costPosting'->'costs')
     or jsonb_array_length(proposed->'lines')=0
     or exists(select 1 from jsonb_array_elements(proposed->'costPosting'->'costs') x where jsonb_typeof(x)<>'number' or (x::text)::numeric<0)
     then raise exception 'invalid cost posting'; end if;
-  if proposed->>'type'='saleReturn' then
+  if exists(select 1 from jsonb_array_elements(proposed->'lines') l
+      where nullif(l->>'item','') is null or coalesce(public.jnum(l->>'qty'),0)<=0) then raise exception 'invalid posted quantity'; end if;
+  if proposed->>'type' in ('saleReturn','purchaseReturn') then
     src_id:=proposed->>'returnOf';
     if src_id is null or src_id=rid then raise exception 'missing source sale'; end if;
     -- Serialize concurrent linked returns by locking the source sale.
     select data into source from public.records where company_id=c and kind='invoices' and id=src_id and not deleted for update;
-    if source is null or source->>'type' is distinct from 'sale' or coalesce(source->>'party','')<>coalesce(proposed->>'party','')
+    if source is null or source->>'type' is distinct from (case when proposed->>'type'='purchaseReturn' then 'purchase' else 'sale' end) or coalesce(source->>'party','')<>coalesce(proposed->>'party','')
       or coalesce(source->>'date','9999')>coalesce(proposed->>'date','') then raise exception 'invalid source sale'; end if;
     for item_id,qty in select l->>'item',sum(public.jnum(l->>'qty')) from jsonb_array_elements(proposed->'lines') l group by 1 loop
       select coalesce(sum(public.jnum(l->>'qty')),0) into sold from jsonb_array_elements(source->'lines') l where l->>'item'=item_id;
