@@ -12,11 +12,13 @@ const Cloud = (() => {
   st.dirty = st.dirty || {};
   let snap = null, busy = false, lastErr = '', debounce = null;
 
-  const saveSt = () => { try { localStorage.setItem(SKEY, JSON.stringify(st)); } catch (e) { /* */ } };
+  const saveSt = () => { try { localStorage.setItem(SKEY, JSON.stringify(st)); return true; } catch (e) { return false; } };
   const cfg = () => { const c = window.DAFTAR_CLOUD || {}; return { url: (st.url || c.url || '').trim().replace(/\/+$/, ''), key: (st.key || c.key || '').trim() }; };
   const configured = () => !!(cfg().url && cfg().key);
   const linked = () => configured() && !!st.session && !!st.company;
-  const pending = () => Object.keys(st.dirty).length;
+  // Legacy queues had no company field; preserve their current association if known.
+  if (st.company && Array.isArray(st.rejQ)) st.rejQ.forEach(x => { if (!x.company) x.company = st.company; });
+  const pending = () => Object.keys(st.dirty).length + (st.rejQ || []).length;
 
   /* ---------- تتبّع التغييرات ---------- */
   function recs() {
@@ -87,6 +89,7 @@ const Cloud = (() => {
   /* ---------- رفع وتنزيل ---------- */
   async function push() {
     if (expired()) return; // الاشتراك خلص: السيرفر رح يرفض — منخلّي التعديلات لحتى يتجدد
+    if (window.Store && (await Store.flush()) === false) throw new Error('تعذّر تأكيد الحفظ على الجهاز — لم تُرفع التغييرات بعد');
     // موبايل المندوب (وضع البيّاع) بيرفع فواتيره وسنداتها بس — ما بيلمس المواد ولا الحسابات ولا الإعدادات
     // (هيك ما بيرجّع سعر قديم فوق تعديلات المدير)
     if (typeof isSeller === 'function' && isSeller()) {
@@ -95,7 +98,7 @@ const Cloud = (() => {
       // تنزيل كامل من جديد (مرة وحدة، أو إذا انشالت تعديلات محلية): هيك بياخد أسعار المدير يلي كانت متجاهلة
       if (dropped || !st.fullPull1 || !st.fullPull2) { st.lastPull = null; st.fullPull1 = 1; st.fullPull2 = 1; saveSt(); }
     }
-    const keys = Object.keys(st.dirty); if (!keys.length) return;
+    const keys = Object.keys(st.dirty); if (!keys.length) { if (!st.owner) await sendRejects(); return; }
     const cur = recs(), sent = {};
     const rows = keys.map(k => {
       const i = k.indexOf('/'), kind = k.slice(0, i), id = k.slice(i + 1);
@@ -115,9 +118,13 @@ const Cloud = (() => {
           try { await up([r]); }
           catch (e2) {
             if (!denied(e2)) throw e2;
-            bad++; delete st.dirty[r.kind + '/' + r.id]; sent[r.kind + '/' + r.id] = undefined;
-            // موبايل المندوب: تعديله المرفوض ما بيضيع — بيوصل للمدير يشوفه ويقرّر
-            if (!st.owner && (r.kind === 'invoices' || r.kind === 'vouchers')) queueReject(r);
+            const k = r.kind + '/' + r.id;
+            // Never drop a denied owner write or a newer local edit.
+            if (st.owner) throw e2;
+            if (recs()[k] !== sent[k]) continue;
+            if (r.kind !== 'invoices' && r.kind !== 'vouchers') throw e2;
+            queueReject(r); // durable queue must succeed before removing dirty state
+            bad++; delete st.dirty[k]; sent[k] = undefined;
           }
         }
         if (bad) {
@@ -135,13 +142,16 @@ const Cloud = (() => {
      المندوب عدّل فاتورته/سنده وهو بلا نت، والمدير كان عدّلها قبله (أو مو إله): السيرفر بيرفض تعديله.
      بدل ما يضيع: منبعته لجدول لحاله، والمدير بيشوفه على موبايله وبيقرّر (يعتمده أو يتجاهله) */
   function queueReject(r) {
-    const q = (st.rejQ || []).filter(x => !(x.kind === r.kind && x.id === r.id));
-    q.push({ kind: r.kind, id: r.id, data: r.deleted ? null : r.data, rep: (typeof myRep === 'function' && myRep()) || '' });
-    st.rejQ = q.slice(-50); saveSt();
+    const old = st.rejQ || [];
+    const q = old.filter(x => !(x.company === st.company && x.kind === r.kind && x.id === r.id));
+    q.push({ company: st.company, kind: r.kind, id: r.id, data: r.deleted ? null : r.data, rep: (typeof myRep === 'function' && myRep()) || '' });
+    st.rejQ = q;
+    if (!saveSt()) { st.rejQ = old; throw new Error('تعذّر حفظ التعديل المرفوض على الجهاز — لم تُحذف العملية المحلية'); }
   }
   async function sendRejects() {
     if (!st.rejQ || !st.rejQ.length) return;
-    const list = st.rejQ.slice();
+    const list = st.rejQ.filter(x => x.company === st.company).slice(0, 25);
+    if (!list.length) return;
     try {
       await http('/rest/v1/rejected_edits', { method: 'POST', headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(list.map(x => ({ company_id: st.company, kind: x.kind, rec_id: x.id, data: x.data, rep: String(x.rep || '').slice(0, 60) }))) });
@@ -261,6 +271,7 @@ const Cloud = (() => {
     else arr.push(r.data);
     return true;
   }
+  let pullNeedsWrite = false;
   async function pull() {
     let changed = false, first = true, since = st.lastPull, newest = st.lastPull, remoteSeq = null;
     // تنزيل كامل بموبايل المندوب: منعرف شو الحسابات اللي بالسحابة (الباقي ضافه هو وما وصل للمدير)
@@ -286,7 +297,6 @@ const Cloud = (() => {
       first = false;
       if (rows.length < 1000) break;
     }
-    st.lastPull = newest;
     if (all) {
       for (const k of KINDS) {
         const arr = db[k] || [], keep = arr.filter(x => all.has(k + '/' + x.id) || st.dirty[k + '/' + x.id]);
@@ -309,11 +319,16 @@ const Cloud = (() => {
       }
     }
     if (rejected) { console.warn('daftar: rejected', rejected, 'invalid records from cloud'); rejected = 0; }
-    if (changed) {
-      try { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(DBKEY, j); } catch (e) { /* */ }
+    if (changed || pullNeedsWrite) {
+      pullNeedsWrite = true;
       _eng = null; _acc = null;
+      const j = JSON.stringify(db);
+      if (window.Store) { if (!(await Store.write(j))) throw new Error('لم يُحفظ التنزيل محلياً — ستُعاد المحاولة'); }
+      else localStorage.setItem(DBKEY, j);
+      pullNeedsWrite = false;
       $('#coName').textContent = db.settings.company;
     }
+    st.lastPull = newest;
     snap = recs();
     if (remoteSeq && Object.keys(db.seq).some(x => (remoteSeq[x] || 0) < db.seq[x])) st.dirty['seq/main'] = 1;
     saveSt();
@@ -352,8 +367,10 @@ const Cloud = (() => {
   function keepStash(x) {
     if (!x) return;
     const old = readStash();
-    if (old && old.company === x.company) { const ids = new Set(x.docs.map(d => d.id)); x.docs.push(...old.docs.filter(d => !ids.has(d.id))); Object.assign(x.names, old.names); }
-    try { localStorage.setItem(STASH, JSON.stringify(x)); } catch (e) { /* */ }
+    if (old && old.company !== x.company) throw new Error('توجد عمليات محفوظة لشركة أخرى — لا يمكن استبدالها');
+    if (old && old.company === x.company) { const ids = new Set(x.docs.map(d => d.kind + '/' + d.id)); x.docs.push(...old.docs.filter(d => !ids.has(d.kind + '/' + d.id))); Object.assign(x.names, old.names); }
+    // If preservation fails, callers must not clear the original database.
+    localStorage.setItem(STASH, JSON.stringify(x));
   }
   /* ---------- محصّل الديون: موبايل بيشوف زباين محدّدين بس ----------
      المدير بيختار الزباين، والسيرفر ما بيبعت لهالموبايل إلا داتاهن. إذا تغيّرت القائمة (أو صار/ما عاد محصّل)
@@ -384,7 +401,7 @@ const Cloud = (() => {
     return true;
   }
   async function sync(manual) {
-    if (busy || window.__tabInactive) return; // تبويب تاني هو الشغّال
+    if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
     if (configured() && !st.session && st.company && !st.owner && st.posReq && navigator.onLine) await relink(manual);
     if (!linked() || busy) return;
     if (!navigator.onLine) { lastErr = 'offline'; pill(); if (manual) toast('لا يوجد اتصال بالإنترنت — التغييرات محفوظة على الجهاز', 1); return; }
@@ -414,6 +431,7 @@ const Cloud = (() => {
       }
       await subCheck();
       await push();
+      if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
       let forcePull = false;
       if (!st.owner) forcePull = await collCheck();
       if (st.coll && (forcePull || !st.collFullAt || Date.now() - st.collFullAt > 6e5 || manual)) st.lastPull = null;
@@ -643,7 +661,7 @@ const Cloud = (() => {
     const r = await fetch(url + '/rest/v1/companies?select=id,name,owner&owner=eq.' + uid + '&order=created_at', { headers: { apikey: key, Authorization: 'Bearer ' + j.access_token } });
     const list = r.ok ? await r.json() : [];
     if (!list.length) throw new Error('هذا الحساب ليس صاحب شركة — استخدم إيميل المدير الذي أنشأ الشركة');
-    if (pending() && !confirm(`يوجد ${pending()} تغيير لم يُرفع بعد من نقطة البيع، وقد يضيع إذا تابعت. متابعة؟`)) return;
+    if (pending() && !list.some(c => c.id === st.company)) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
     setSession(j); st.posReq = null;
     const same = list.find(c => c.id === st.company);
     if (same) { st.owner = true; if (st.coll) { st.coll = null; st.collSig = ''; st.lastPull = null; } saveSt(); ownerHere(); setTimeout(() => sync(), 300); return; }
@@ -657,6 +675,7 @@ const Cloud = (() => {
     toast('✓ أهلاً — هذا جهاز المدير، عاد البرنامج كاملاً');
   }
   async function openCompany(c) {
+    if (pending() && st.company && st.company !== c.id) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
     const backup = db;
     Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false });
     db = { ...seed(), accounts: [], items: [], groups: [], invoices: [], vouchers: [], entries: [], seq: {} };
@@ -671,8 +690,8 @@ const Cloud = (() => {
       if (sx && sx.company === c.id) {
         let n = 0;
         for (const { kind, ...d } of sx.docs) if (KINDS.includes(kind) && !db[kind].some(x => x.id === d.id)) { db[kind].push(d); n++; }
+        if (n) { if (!(await save())) throw new Error('لم يكتمل استرجاع العمليات المحفوظة'); toast(`✓ ${n} فاتورة/سند كانت محفوظة — جارٍ رفعها إلى المدير`); }
         localStorage.removeItem(STASH);
-        if (n) { save(); toast(`✓ ${n} فاتورة/سند كانت محفوظة — جارٍ رفعها إلى المدير`); }
       }
       await sync();
       if (st.owner) ownerHere();
