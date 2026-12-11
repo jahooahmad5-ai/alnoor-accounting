@@ -34,6 +34,11 @@ create table if not exists public.records (
   primary key (company_id, kind, id)
 );
 create index if not exists records_sync_idx on public.records (company_id, updated_at);
+-- Composite cursor and filtered reference lookup; no business rows rewritten.
+create index if not exists records_sync_cursor_idx on public.records (company_id, updated_at, kind, id);
+create index if not exists records_return_source_idx on public.records (company_id, (data->>'returnOf')) where kind='invoices' and not deleted and data ? 'returnOf';
+create index if not exists records_fx_source_idx on public.records (company_id, (data->'fxSettlement'->>'invoiceId')) where kind='vouchers' and not deleted and data ? 'fxSettlement';
+create index if not exists records_voucher_invoice_idx on public.records (company_id, (data->>'inv')) where kind='vouchers' and not deleted and data ? 'inv';
 
 -- هل المستخدم الحالي عضو في الشركة؟
 create or replace function public.is_member(c uuid) returns boolean
