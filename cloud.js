@@ -48,9 +48,12 @@ const Cloud = (() => {
   /* ---------- الاتصال بـ Supabase ---------- */
   async function http(path, opt = {}, auth = true) {
     const { url, key } = cfg();
-    if (auth) await ensureToken();
+    const session = auth ? await ensureToken() : null;
+    // Do not send an old request under a different account after awaiting refresh.
+    if (auth && (st.session !== session || cfg().url !== url || cfg().key !== key))
+      throw new Error('تغيّرت جلسة الدخول — أُلغيت العملية القديمة');
     const h = { apikey: key, 'Content-Type': 'application/json', ...(opt.headers || {}) };
-    if (auth) h.Authorization = 'Bearer ' + st.session.access_token;
+    if (auth) h.Authorization = 'Bearer ' + session.access_token;
     let r;
     try { r = await fetch(url + path, { ...opt, headers: h }); }
     catch (e) { throw new Error('تعذّر الاتصال بالسيرفر (تحقق من الإنترنت أو رابط المشروع)'); }
@@ -76,17 +79,36 @@ const Cloud = (() => {
     st.session = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in || 3600) * 1000, email: j.user?.email, uid: j.user?.id };
     saveSt();
   }
+  // A refresh token may be rotated by the server. Share one refresh per
+  // session, and never apply a response to a logged-out/replaced session.
+  let tokenRefresh = null;
   async function ensureToken() {
-    if (!st.session) throw new Error('يجب تسجيل الدخول');
-    if (Date.now() < st.session.expires_at - 60000) return;
+    const session = st.session;
+    if (!session) throw new Error('يجب تسجيل الدخول');
+    if (Date.now() < session.expires_at - 60000) return session;
     const { url, key } = cfg();
-    const r = await fetch(url + '/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { apikey: key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: st.session.refresh_token }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      if (r.status === 400 || r.status === 401) { st.session = null; saveSt(); }
-      throw new Error('انتهت الجلسة، سجّل الدخول من جديد');
-    }
-    setSession(j);
+    const current = () => st.session === session && cfg().url === url && cfg().key === key;
+    if (tokenRefresh?.session === session && tokenRefresh.url === url && tokenRefresh.key === key)
+      return tokenRefresh.promise;
+    const job = { session, url, key, promise: null };
+    job.promise = (async () => {
+      const r = await fetch(url + '/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { apikey: key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: session.refresh_token }) });
+      const j = await r.json().catch(() => ({}));
+      if (!current()) throw new Error('تغيّرت جلسة الدخول — أُلغيت العملية القديمة');
+      if (!r.ok) {
+        if (r.status === 400 || r.status === 401) { st.session = null; saveSt(); }
+        throw new Error('انتهت الجلسة، سجّل الدخول من جديد');
+      }
+      if (!j || typeof j.access_token !== 'string' || !j.access_token ||
+          typeof j.refresh_token !== 'string' || !j.refresh_token ||
+          (session.uid && j.user?.id !== session.uid))
+        throw new Error('رد تجديد الجلسة غير صالح');
+      setSession(j);
+      return st.session;
+    })();
+    tokenRefresh = job;
+    try { return await job.promise; }
+    finally { if (tokenRefresh === job) tokenRefresh = null; }
   }
 
   /* ---------- رفع وتنزيل ---------- */

@@ -21,6 +21,8 @@ jobs:
         run: node tests/legacy-compatibility.js
       - name: ALN-006 accounting regression
         run: node tests/aln006-accounting.js
+      - name: ALN-007 session regression
+        run: node tests/aln007-session.js
       - name: تنزيل Playwright و Chromium
         run: |
           npm install --no-save --no-package-lock playwright@1.49.1
