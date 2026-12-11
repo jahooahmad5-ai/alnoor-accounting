@@ -4,6 +4,28 @@ const { page, OWNER, REP } = require('./helpers');
 
 module.exports = [
   {
+    name: 'hardening: period archive preserves live data, excludes future moves and cannot be restored as database',
+    fn: async base=>{
+      const p=await page(base,{cloud:OWNER});await p.context().setOffline(true);
+      const result=await p.evaluate(async()=>{
+        const cutoff='2026-03-01';db.settings.startDate='2026-01-01';
+        db.items.push({id:'arch_item',name:'مادة',openQty:10,openCost:10,buyPrice:10});
+        const mk=(id,date,qty)=>({id,type:'sale',no:1,date,created:1,pay:'cash',cashAcc:'cash',cur:'base',discount:0,addition:0,lines:[{item:'arch_item',qty,price:20}]});
+        db.invoices.push(mk('arch_before',cutoff,2),mk('arch_after','2026-03-02',3));await save();
+        const raw=JSON.stringify(db),live=engine(),archive=periodLedgerSnapshot(cutoff);
+        const archived=JSON.stringify(archive);
+        db.items[0].buyPrice=999;_eng=null;
+        return {liveQty:live.stock.arch_item.qty,archiveQty:archive.stock.arch_item.qty,
+          archiveInvoices:archive.counts.invoices,afterExcluded:!archive.entries.some(e=>e.ref==='arch_after'),
+          originalUnchanged:raw===JSON.stringify({...db,items:JSON.parse(raw).items}),archiveStable:archived===JSON.stringify(archive),
+          issues:archive.issues.length,restorable:validBackup(archive)};
+      });
+      assert.deepStrictEqual(result,{liveQty:5,archiveQty:8,archiveInvoices:1,afterExcluded:true,originalUnchanged:true,archiveStable:true,issues:0,restorable:false});
+      await p.context().close();
+    },
+  },
+
+  {
     name: 'hardening: linked purchase return uses carrying cost, respects stock and leaves old entries unchanged',
     fn: async base=>{
       const p=await page(base,{cloud:OWNER});await p.context().setOffline(true);
