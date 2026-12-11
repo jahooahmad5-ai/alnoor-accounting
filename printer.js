@@ -21,7 +21,7 @@ const Receipt = (() => {
   function balances(inv) {
     const a = acc(inv.party); if (!a || (typeof isWalkin === 'function' && isWalkin(a.id))) return null;
     const sign = a.type === 'asset' ? 1 : -1;
-    const links = new Set(db.vouchers.filter(v => v.inv === inv.id).map(v => 'v-' + v.id));
+    const links = new Set(db.vouchers.filter(v => voucherInvoiceId(v) === inv.id).map(v => 'v-' + v.id));
     // الترتيب حسب التاريخ ثم وقت الإنشاء (مو حسب ترتيب القيود)
     const cr = e => { const d = e.src === 'invoice' ? db.invoices.find(x => x.id === e.ref) : e.src === 'voucher' ? db.vouchers.find(x => x.id === e.ref) : null; return d ? num(d.created) : 0; };
     const me = [inv.date, num(inv.created)];
@@ -48,7 +48,7 @@ const Receipt = (() => {
     }
     return { before: r2(before), after: r2(before + eff) };
   }
-  const paidFor = inv => db.vouchers.filter(v => v.inv === inv.id).reduce((s, v) => s + num(v.amount) * docRate(v), 0); // بالليرة
+  const paidFor = inv => paidBase(inv); // بالليرة
 
   function build(inv, opt) {
     const s = db.settings, t = invTotals(inv), sym = docSym(inv), a = acc(inv.party);
