@@ -72,7 +72,7 @@ async function snapshotPre() {
   } catch (e) { toast('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات', 1); return false; }
 }
 function validBackup(d) {
-  if (!d || typeof d !== 'object' || !Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return false;
+  if (!d || typeof d !== 'object' || d.__salesProjection || !Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return false;
   return ['items','groups','vouchers','entries','transfers'].every(k => d[k] === undefined || Array.isArray(d[k]))
     && (d.settings === undefined || !!d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings))
     && (d.seq === undefined || !!d.seq && typeof d.seq === 'object' && !Array.isArray(d.seq));
