@@ -320,7 +320,7 @@ function costPostingKey(inv) {
 }
 function validCostPosting(inv) {
   const p = inv && inv.costPosting;
-  if (!p || p.version !== 1 || !['sale','saleReturn'].includes(inv.type) || !Array.isArray(inv.lines)) return null;
+  if (!p || p.version !== 1 || !['sale','saleReturn','purchaseReturn'].includes(inv.type) || !Array.isArray(inv.lines)) return null;
   if (p.key !== costPostingKey(inv) || !Array.isArray(p.costs) || p.costs.length !== inv.lines.length) return null;
   return p.costs.every(c=>typeof c==='number' && Number.isFinite(c) && c>=0) ? p : null;
 }
@@ -340,19 +340,20 @@ function createSaleCostPosting(inv) {
   return {version:1,key:costPostingKey(inv),costs:moves.map(m=>m.cost)};
 }
 function createLinkedReturnPosting(inv) {
-  if (inv.type!=='saleReturn' || !inv.returnOf) throw new Error('اختر فاتورة المبيع الأصلية');
-  const source=db.invoices.find(x=>x.id===inv.returnOf && x.type==='sale');
-  if (!source || source.date>inv.date || (source.date===inv.date && num(source.created)>num(inv.created))) throw new Error('فاتورة المبيع الأصلية غير موجودة أو أحدث من المرتجع');
-  if ((source.party||'')!==(inv.party||'')) throw new Error('زبون المرتجع يجب أن يطابق الفاتورة الأصلية');
-  const origin=engine().moves.filter(m=>m.ref===source.id && m.kind==='sale');
+  const purchase=inv.type==='purchaseReturn';
+  if (!['saleReturn','purchaseReturn'].includes(inv.type) || !inv.returnOf) throw new Error('اختر الفاتورة الأصلية');
+  const source=db.invoices.find(x=>x.id===inv.returnOf && x.type===(purchase?'purchase':'sale'));
+  if (!source || source.date>inv.date || (source.date===inv.date && num(source.created)>num(inv.created))) throw new Error('الفاتورة الأصلية غير موجودة أو أحدث من المرتجع');
+  if ((source.party||'')!==(inv.party||'')) throw new Error('طرف المرتجع يجب أن يطابق الفاتورة الأصلية');
+  const origin=engine().moves.filter(m=>m.ref===source.id && m.kind===source.type);
   if (!origin.length || origin.some(m=>m.est || !Number.isFinite(m.cost) || m.cost<0)) throw new Error('كلفة الفاتورة الأصلية غير مؤكدة — تحقّق منها قبل ربط المرتجع');
   const amounts=new Map(), returned=new Map();
   for (const m of origin) {
     const a=amounts.get(m.item)||{qty:0,cost:0};
-    a.qty+=num(m.out); a.cost+=m.cost; amounts.set(m.item,a);
+    a.qty+=num(purchase?m.in:m.out); a.cost+=m.cost; amounts.set(m.item,a);
   }
   for(const d of db.invoices) {
-    if(d.id===inv.id || d.type!=='saleReturn' || d.returnOf!==source.id) continue;
+    if(d.id===inv.id || d.type!==inv.type || d.returnOf!==source.id) continue;
     for(const l of d.lines) returned.set(l.item,(returned.get(l.item)||0)+num(l.qty));
   }
   const costs=inv.lines.map(l=>{
@@ -360,6 +361,15 @@ function createLinkedReturnPosting(inv) {
     if(!a || !(q>0) || used+q>a.qty+1e-8) throw new Error('كمية المرتجع تتجاوز الكمية الأصلية المتبقية: '+(db.items.find(x=>x.id===l.item)?.name||l.item));
     returned.set(l.item,used+q); return q*a.cost/a.qty;
   });
+  if(purchase) {
+    // Perpetual weighted average: remove stock at its carrying cost, not the historic
+    // supplier price. The difference between supplier credit and carrying value
+    // follows the existing purchase-return COGS treatment.
+    const ms=previewInvoiceMoves({...inv,costPosting:undefined,_checkPurchaseReturn:true});
+    if(ms.length!==inv.lines.length || ms.some(m=>m.insufficientStock || !Number.isFinite(m.cost) || m.cost<=0))
+      throw new Error('لا يوجد مخزون كافٍ بتكلفة مؤكدة في تاريخ مرتجع الشراء');
+    return {version:1,key:costPostingKey(inv),costs:ms.map(m=>m.cost)};
+  }
   return {version:1,key:costPostingKey(inv),costs};
 }
 // Realized FX is opt-in and explicitly allocated to a single foreign-currency invoice.
@@ -471,7 +481,10 @@ function engine() {
         mv.cost = q * c;
         if (inv.type === 'sale') { s.qty -= q; mv.out = q; mvLoc(s, where, -q); } else { s.qty += q; mv.in = q; mvLoc(s, where, q); }
       }
-      else if (inv.type === 'purchaseReturn') { mv.cost = q * s.avg; s.qty -= q; mv.out = q; mvLoc(s, SHOP, -q); }
+      else if (inv.type === 'purchaseReturn') {
+        if(inv._checkPurchaseReturn) mv.insufficientStock=q>Math.min(s.qty,s.loc[SHOP]||0)+1e-8 || !(s.avg>0);
+        mv.cost = q * s.avg; s.qty -= q; mv.out = q; mvLoc(s, SHOP, -q);
+      }
       else if (inv.type === 'purchase') {
         const nq = s.qty + q;
         s.avg = (s.qty > 0 && nq > 0) ? (s.qty * s.avg + val) / nq : (q ? val / q : s.avg);
@@ -482,7 +495,7 @@ function engine() {
         // Reconcile remaining inventory value with the posted movement when stock is positive.
         // Do not change quantities or any earlier movement.
         if (s.qty>1e-9) {
-          if (inv.type==='sale' && beforeQty>0) s.avg=(beforeQty*beforeAvg-mv.cost)/s.qty;
+          if (['sale','purchaseReturn'].includes(inv.type) && beforeQty>0) s.avg=(beforeQty*beforeAvg-mv.cost)/s.qty;
           if (inv.type==='saleReturn') s.avg=(Math.max(0,beforeQty)*beforeAvg+mv.cost)/s.qty;
         }
       }
