@@ -311,43 +311,45 @@ select pg_temp.expect('raw catalog again available to legacy rep',pg_temp.run('r
 
 -- ALN-007: active independent company, same local record id in both tenants.
 -- Use the already existing third company owned by the synthetic user x.
+-- Previous admin tests are complete; remove the synthetic global admin role for this tenant test.
+delete from app_admins where user_id='00000000-0000-0000-0000-00000000000c';
 select pg_temp.expect('ALN-007 other owner creates own item with same local id',
- pg_temp.run('x',$insert into records(company_id,kind,id,data) values ('33333333-3333-3333-3333-333333333333','items','it1','{"id":"it1","sellPrice":777}')$),'rows:1');
+ pg_temp.run('x',$$insert into records(company_id,kind,id,data) values ('33333333-3333-3333-3333-333333333333','items','it1','{"id":"it1","sellPrice":777}')$$),'rows:1');
 select pg_temp.expect('ALN-007 owner sees only own item price',
- pg_temp.run('boss', $select data->>'sellPrice' from records where kind='items' and id='it1'$),'1000');
+ pg_temp.run('boss', $$select data->>'sellPrice' from records where kind='items' and id='it1'$$),'1000');
 select pg_temp.expect('ALN-007 independent owner sees only own item price',
- pg_temp.run('x', $select data->>'sellPrice' from records where kind='items' and id='it1'$),'777');
+ pg_temp.run('x', $$select data->>'sellPrice' from records where kind='items' and id='it1'$$),'777');
 select pg_temp.expect('ALN-007 representative cannot read other company records',
- pg_temp.run('rep',$select count(*)::text from records where company_id='33333333-3333-3333-3333-333333333333'$),'0');
+ pg_temp.run('rep',$$select count(*)::text from records where company_id='33333333-3333-3333-3333-333333333333'$$),'0');
 select pg_temp.expect('ALN-007 other owner cannot update first company',
- pg_temp.run('x',pg_temp.c1($update records set data='{}' where company_id='C1' and kind='items' and id='it1'$)),'rows:0');
+ pg_temp.run('x',pg_temp.c1($$update records set data='{}' where company_id='C1' and kind='items' and id='it1'$$)),'rows:0');
 select pg_temp.expect('ALN-007 other owner cannot delete first company item',
- pg_temp.run('x',pg_temp.c1($delete from records where company_id='C1' and kind='items' and id='it1'$)),'rows:0');
+ pg_temp.run('x',pg_temp.c1($$delete from records where company_id='C1' and kind='items' and id='it1'$$)),'rows:0');
 select pg_temp.expect('ALN-007 other owner cannot insert into first company',
- pg_temp.run('x',pg_temp.c1($insert into records(company_id,kind,id,data) values('C1','items','aln007_other','{}')$)),'denied');
+ pg_temp.run('x',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','items','aln007_other','{}')$$)),'denied');
 select pg_temp.expect('ALN-007 second tenant own backup',
- pg_temp.run('x',$insert into backups(company_id,day,data) values('33333333-3333-3333-3333-333333333333','2026-03-01','synthetic')$),'rows:1');
+ pg_temp.run('x',$$insert into backups(company_id,day,data) values('33333333-3333-3333-3333-333333333333','2026-03-01','synthetic')$$),'rows:1');
 select pg_temp.expect('ALN-007 first owner cannot see second tenant backup',
- pg_temp.run('boss',$select count(*)::text from backups where company_id='33333333-3333-3333-3333-333333333333'$),'0');
+ pg_temp.run('boss',$$select count(*)::text from backups where company_id='33333333-3333-3333-3333-333333333333'$$),'0');
 select pg_temp.expect('ALN-007 first owner cannot delete second tenant backup',
- pg_temp.run('boss',$delete from backups where company_id='33333333-3333-3333-3333-333333333333'$),'rows:0');
+ pg_temp.run('boss',$$delete from backups where company_id='33333333-3333-3333-3333-333333333333'$$),'rows:0');
 select pg_temp.expect('ALN-007 first rep cannot reserve numbers in second tenant',
- pg_temp.run('rep',$select take_no('33333333-3333-3333-3333-333333333333','sale',0)::text$),'denied');
+ pg_temp.run('rep',$$select take_no('33333333-3333-3333-3333-333333333333','sale',0)::text$$),'denied');
 select pg_temp.expect('ALN-007 other owner cannot see first tenant audit',
- pg_temp.run('x',pg_temp.c1($select count(*)::text from record_audit where company_id='C1'$)),'0');
+ pg_temp.run('x',pg_temp.c1($$select count(*)::text from record_audit where company_id='C1'$$)),'0');
 select pg_temp.expect('ALN-007 other owner cannot configure first tenant privacy',
- pg_temp.run('x',pg_temp.c1($select set_sales_privacy('C1',true)::text$)),'denied');
+ pg_temp.run('x',pg_temp.c1($$select set_sales_privacy('C1',true)::text$$)),'denied');
 select pg_temp.expect('ALN-007 owner can query own active subscription',
- pg_temp.run('x',$select company_active('33333333-3333-3333-3333-333333333333')::text$),'true');
+ pg_temp.run('x',$$select company_active('33333333-3333-3333-3333-333333333333')::text$$),'true');
 select pg_temp.expect('ALN-007 unrelated owner cannot query active subscription',
- pg_temp.run('boss',$select company_active('33333333-3333-3333-3333-333333333333')::text$),'false');
+ pg_temp.run('boss',$$select company_active('33333333-3333-3333-3333-333333333333')::text$$),'false');
 select pg_temp.expect('ALN-007 unrelated owner cannot query rejected queue count',
- pg_temp.run('x',pg_temp.c1($select pending_rejects('C1')::text$)),'0');
+ pg_temp.run('x',pg_temp.c1($$select pending_rejects('C1')::text$$)),'0');
 select pg_temp.expect('ALN-007 member can query own rejected queue count',
- pg_temp.run('rep',pg_temp.c1($select pending_rejects('C1')::text$)),
+ pg_temp.run('rep',pg_temp.c1($$select pending_rejects('C1')::text$$)),
  (select count(*)::text from rejected_edits where company_id='11111111-1111-1111-1111-111111111111'));
 select pg_temp.expect('ALN-007 nonmember write helper denies access',
- pg_temp.run('x',pg_temp.c1($select rep_can_write('C1','seq','{}')::text$)),'false');
+ pg_temp.run('x',pg_temp.c1($$select rep_can_write('C1','seq','{}')::text$$)),'false');
 select pg_temp.expect('ALN-007 anonymous cannot execute queue counter',
  has_function_privilege('anon','public.pending_rejects(uuid)','execute')::text,'false');
 select pg_temp.expect('ALN-007 anonymous cannot execute subscription helper',

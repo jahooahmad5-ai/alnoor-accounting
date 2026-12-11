@@ -382,7 +382,7 @@ language sql security definer stable set search_path = public as $$
   select case when public.is_member(c) or public.is_owner(c)
     then (select count(*)::integer from public.rejected_edits where company_id = c)
     else 0 end;
-$;
+$$;
 revoke execute on function public.pending_rejects(uuid) from public, anon;
 grant execute on function public.pending_rejects(uuid) to authenticated;
 drop policy if exists rejected_insert on public.rejected_edits;
@@ -465,7 +465,7 @@ language sql security definer stable set search_path = public as $$
   select case when public.is_member(c) or public.is_owner(c)
     then coalesce((select paid_until is null or paid_until > now() from public.companies where id = c), false)
     else false end;
-$;
+$$;
 revoke execute on function public.company_active(uuid) from public, anon;
 grant execute on function public.company_active(uuid) to authenticated;
 
