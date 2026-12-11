@@ -378,7 +378,7 @@ function makeFxSettlement(v,sourceId) {
   const d=db.invoices.find(x=>x.id===sourceId);
   if (!d || d.cur!=='fx' || d.pay!=='credit' || d.party!==v.acc || d.date>v.date ||
       !['sale','purchase'].includes(d.type) || v.type!==(d.type==='sale'?'receipt':'payment') ||
-      v.cur!=='fx' || !(docRate(d)>0) || !(docRate(v)>0) || !(num(v.amount)>0))
+      v.cur!=='fx' || v.acc===v.cashAcc || !(docRate(d)>0) || !(docRate(v)>0) || !(num(v.amount)>0))
     throw new Error('السند يجب أن يطابق طرف الفاتورة الآجلة وعملتها ونوعها وتاريخها');
   let paid=0,base=0;
   for(const x of db.vouchers) {
@@ -386,7 +386,7 @@ function makeFxSettlement(v,sourceId) {
     const fx=validFxSettlement(x);
     if(!fx && (x.cur!=='fx' || docRate(x)!==docRate(d) || x.acc!==d.party || x.type!==v.type))
       throw new Error('توجد دفعات سابقة بعملة أو سعر مختلف؛ يلزم تسوية يدوية');
-    paid+=num(x.amount); base+=voucherAppliedBase(x);
+    paid+=num(x.amount); base+=r2(voucherAppliedBase(x));
   }
   const remaining=r2(invTotals(d).net-paid), remainingBase=r2(r2(invTotals(d).net*docRate(d))-r2(base));
   if(num(v.amount)>remaining+1e-8 || remainingBase<0) throw new Error('المبلغ يتجاوز المتبقي من الفاتورة الأصلية');
