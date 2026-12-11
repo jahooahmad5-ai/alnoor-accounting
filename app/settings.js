@@ -47,6 +47,10 @@ V.settings = (id, q, view) => {
     <div id="cloudBk"></div>
     <div id="autoBk"></div>
   </div>
+  <div class="card"><h3>أرشيف الفترة المحاسبية</h3>
+    <p class="muted">تنزيل صورة ثابتة للقيود والأرصدة وكميات المخزون حتى تاريخ محدد. لا يقفل الفترة ولا يستبدل البيانات، والتكاليف التقديرية مبيّنة فيه. احفظ الملف بمكان آمن.</p>
+    <div class="acts"><input type="date" id="periodThrough" value="${today()}" max="${today()}" aria-label="نهاية الفترة"><button type="button" class="btn" data-act="periodExport">⬇️ تنزيل أرشيف الفترة</button></div>
+  </div>
   <div class="card"><h3>أخرى</h3>
     <div class="acts"><button class="btn red" data-act="reset">🗑 مسح كل البيانات</button></div>
     <div id="storeUse" class="store-use"></div>
@@ -90,6 +94,20 @@ V.settings = (id, q, view) => {
   onAct(view, {
     noLogo: () => { db.settings.logo = ''; save(); route(); },
     posqr: () => posQR(),
+    periodExport: () => {
+      if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending))
+        return toast('أكمل المزامنة أولاً قبل إعداد أرشيف الفترة',1);
+      try {
+        const archive=periodLedgerSnapshot($('#periodThrough',view).value);
+        if(archive.issues.length || archive.estimated.length) {
+          if(!confirm('الأرشيف يحتوي '+archive.issues.length+' مشكلة قيود و'+archive.estimated.length+' حركة بتكلفة تقديرية. هذه نسخة للمراجعة وليست إقفالاً نهائياً. تنزيل؟')) return;
+        }
+        const blob=new Blob([JSON.stringify(archive,null,2)],{type:'application/json'});
+        const a=document.createElement('a'),url=URL.createObjectURL(blob);
+        a.href=url;a.download='alnoor-period-review-'+archive.through+'.json';
+        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      } catch(e) { toast(e.message,1); }
+    },
     export: () => {
       const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `daftar-backup-${today()}.json`;
