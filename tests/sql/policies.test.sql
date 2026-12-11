@@ -238,6 +238,8 @@ select pg_temp.expect('owner can explicitly close period', pg_temp.run('boss', p
 select pg_temp.expect('closed invoice cannot be altered', pg_temp.run('boss', pg_temp.c1($$update records set data='{"date":"2026-01-15","amount":999}' where company_id='C1' and id='audit_doc'$$)), 'denied');
 select pg_temp.expect('closed invoice cannot be deleted', pg_temp.run('boss', pg_temp.c1($$delete from records where company_id='C1' and id='audit_doc'$$)), 'denied');
 select pg_temp.expect('closed invoice is unchanged', (select data->>'amount' from records where id='audit_doc'), '120');
+select pg_temp.expect('identical closed invoice can resync', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_doc','{"date":"2026-01-15","amount":120}') on conflict(company_id,kind,id) do update set data=excluded.data$$)), 'rows:1');
+select pg_temp.expect('identical resync adds no audit change', (select count(*)::text from record_audit where record_id='audit_doc'), '2');
 select pg_temp.expect('new invoice in closed period denied', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_old','{"date":"2026-01-31"}')$$)), 'denied');
 select pg_temp.expect('new invoice in open period allowed', pg_temp.run('boss', pg_temp.c1($$insert into records(company_id,kind,id,data) values ('C1','invoices','audit_new','{"date":"2026-02-01"}')$$)), 'rows:1');
 select pg_temp.expect('cannot move open invoice into closed period', pg_temp.run('boss', pg_temp.c1($$update records set data='{"date":"2026-01-31"}' where company_id='C1' and id='audit_new'$$)), 'denied');
