@@ -278,6 +278,29 @@ select pg_temp.expect('owner cannot edit settled source rate',pg_temp.run('boss'
 select pg_temp.expect('owner cannot delete settled voucher',pg_temp.run('boss',$$delete from records where id='fx_receipt'$$),'denied');
 
 
+
+-- Sales privacy is opt-in. The owner retains full rows; the representative obtains only
+-- their own records and stock quantities, not purchasing costs or other customers' invoices.
+select pg_temp.expect('owner creates private catalog fixture',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','items','privacy_item','{"id":"privacy_item","name":"item","sellPrice":100,"buyPrice":50,"openQty":20,"openCost":40}')$$)),'rows:1');
+select pg_temp.expect('owner creates private purchase fixture',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','privacy_purchase','{"id":"privacy_purchase","type":"purchase","no":1,"date":"2026-03-01","party":"supplier_secret","pay":"credit","cur":"base","lines":[{"item":"privacy_item","qty":10,"price":50}],"note":"secret"}')$$)),'rows:1');
+select pg_temp.expect('rep legacy catalog still readable before opt-in',pg_temp.run('rep',$$select data->>'buyPrice' from records where id='privacy_item'$$),'50');
+select pg_temp.expect('rep cannot configure privacy',pg_temp.run('rep',pg_temp.c1($$select set_sales_privacy('C1',true)::text$$)),'denied');
+select pg_temp.expect('owner explicitly enables privacy',pg_temp.run('boss',pg_temp.c1($$select set_sales_privacy('C1',true)::text$$)),'true');
+select pg_temp.expect('rep mode activated',pg_temp.run('rep',pg_temp.c1($$select sales_privacy_mode('C1')->>'enabled'$$)),'true');
+select pg_temp.expect('rep direct catalog access denied',pg_temp.run('rep',$$select count(*)::text from records where id='privacy_item'$$),'0');
+select pg_temp.expect('rep direct purchase access denied',pg_temp.run('rep',$$select count(*)::text from records where id='privacy_purchase'$$),'0');
+select pg_temp.expect('rep direct journal access denied',pg_temp.run('rep',$$select count(*)::text from records where kind='entries'$$),'0');
+select pg_temp.expect('rep projection excludes costs',pg_temp.run('rep',pg_temp.c1($$select (not (data ?| array['buyPrice','openCost']))::text from sales_private_page('C1','','',500) where id='privacy_item'$$)),'true');
+select pg_temp.expect('rep projection preserves stock qty',pg_temp.run('rep',pg_temp.c1($$select data->>'openQty' from sales_private_page('C1','','',500) where id='privacy_item'$$)),'20');
+select pg_temp.expect('rep projection masks purchase price and party',pg_temp.run('rep',pg_temp.c1($$select (data->'lines'->0->>'price')||':'||(data->>'party')||':'||(data->'lines'->0->>'qty') from sales_private_page('C1','','',500) where id='privacy_purchase'$$)),'0::10');
+select pg_temp.expect('rep projection keeps own sales price',pg_temp.run('rep',pg_temp.c1($$select data->'lines'->0->>'price' from sales_private_page('C1','','',500) where id='price_good'$$)),'950');
+select pg_temp.expect('rep can still write own sale in privacy mode',pg_temp.repw('invoices:privacy_sale','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","lines":[{"item":"privacy_item","qty":1,"price":100}]}'),'rows:1');
+select pg_temp.expect('owner raw purchase unchanged',pg_temp.run('boss',$$select data->'lines'->0->>'price' from records where id='privacy_purchase'$$),'50');
+select pg_temp.expect('stranger cannot read private projection',pg_temp.run('x',pg_temp.c1($$select count(*)::text from sales_private_page('C1','','',500)$$)),'denied');
+select pg_temp.expect('owner disables privacy without data rewrite',pg_temp.run('boss',pg_temp.c1($$select set_sales_privacy('C1',false)::text$$)),'false');
+select pg_temp.expect('raw catalog again available to legacy rep',pg_temp.run('rep',$$select data->>'buyPrice' from records where id='privacy_item'$$),'50');
+
+
 -- Reapplying schema with populated data must preserve every existing business row.
 create or replace function pg_temp.business_snapshot() returns jsonb language sql stable as $snapshot$
 select jsonb_build_object(
