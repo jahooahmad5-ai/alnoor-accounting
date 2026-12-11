@@ -75,10 +75,24 @@ async function snapshotPre() {
   } catch (e) { toast('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات', 1); return false; }
 }
 function validBackup(d) {
-  if (!d || typeof d !== 'object' || d.__salesProjection || !Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return false;
-  return ['items','groups','vouchers','entries','transfers'].every(k => d[k] === undefined || Array.isArray(d[k]))
-    && (d.settings === undefined || !!d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings))
-    && (d.seq === undefined || !!d.seq && typeof d.seq === 'object' && !Array.isArray(d.seq));
+  // A full restore is destructive. Never fill missing collections with empty seed data.
+  const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
+  const id = v => (typeof v === 'string' && v.trim().length > 0) || (typeof v === 'number' && Number.isSafeInteger(v));
+  const number = v => (typeof v === 'number' || typeof v === 'string' && v.trim() !== '') && Number.isFinite(Number(v));
+  const kinds = ['accounts','items','groups','invoices','vouchers','entries','transfers'];
+  if (!object(d) || d.__salesProjection || d.format === 'alnoor-period-ledger-v1') return false;
+  if (!['settings','seq'].every(k => own(d,k) && object(d[k]))) return false;
+  if (!kinds.every(k => own(d,k) && Array.isArray(d[k]) && d[k].every(object))) return false;
+  if (!d.accounts.length) return false;
+  // Validate persisted invoice shape, not today's accounting rules: old prices and
+  // optional fields must survive unchanged. Do not repair or renumber records here.
+  const types = ['sale','purchase','saleReturn','purchaseReturn'];
+  return d.invoices.every(inv =>
+    id(inv.id) && types.includes(inv.type) && typeof inv.date === 'string' && inv.date.trim() !== '' &&
+    Array.isArray(inv.lines) && inv.lines.length > 0 &&
+    inv.lines.every(line => object(line) && id(line.item) && number(line.qty) && number(line.price))
+  );
 }
 async function autoBackupList() {
   if (!bkOk()) return [];
