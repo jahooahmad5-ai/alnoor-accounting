@@ -362,6 +362,50 @@ function createLinkedReturnPosting(inv) {
   });
   return {version:1,key:costPostingKey(inv),costs};
 }
+// Realized FX is opt-in and explicitly allocated to a single foreign-currency invoice.
+// Legacy receipts and payments keep their existing journal entries.
+function validFxSettlement(v) {
+  const x=v?.fxSettlement;
+  return x && x.version===1 && typeof x.invoiceId==='string' && v.cur==='fx' &&
+    x.amount===num(v.amount) && x.rate===docRate(v) && x.rate>0 &&
+    x.acc===v.acc && x.cashAcc===v.cashAcc && x.type===v.type && x.date===v.date &&
+    ['receipt','payment'].includes(v.type) && Number.isFinite(x.appliedBase) && x.appliedBase>=0 &&
+    Number.isFinite(x.sourceRate) && x.sourceRate>0 ? x : null;
+}
+const voucherAppliedBase = v => validFxSettlement(v)?.appliedBase ?? num(v.amount)*docRate(v);
+const voucherInvoiceId = v => validFxSettlement(v)?.invoiceId || v.inv || '';
+function makeFxSettlement(v,sourceId) {
+  const d=db.invoices.find(x=>x.id===sourceId);
+  if (!d || d.cur!=='fx' || d.pay!=='credit' || d.party!==v.acc || d.date>v.date ||
+      !['sale','purchase'].includes(d.type) || v.type!==(d.type==='sale'?'receipt':'payment') ||
+      v.cur!=='fx' || !(docRate(d)>0) || !(docRate(v)>0) || !(num(v.amount)>0))
+    throw new Error('السند يجب أن يطابق طرف الفاتورة الآجلة وعملتها ونوعها وتاريخها');
+  let paid=0,base=0;
+  for(const x of db.vouchers) {
+    if(x.id===v.id || voucherInvoiceId(x)!==sourceId) continue;
+    const fx=validFxSettlement(x);
+    if(!fx && (x.cur!=='fx' || docRate(x)!==docRate(d) || x.acc!==d.party || x.type!==v.type))
+      throw new Error('توجد دفعات سابقة بعملة أو سعر مختلف؛ يلزم تسوية يدوية');
+    paid+=num(x.amount); base+=voucherAppliedBase(x);
+  }
+  const remaining=r2(invTotals(d).net-paid), remainingBase=r2(r2(invTotals(d).net*docRate(d))-r2(base));
+  if(num(v.amount)>remaining+1e-8 || remainingBase<0) throw new Error('المبلغ يتجاوز المتبقي من الفاتورة الأصلية');
+  const appliedBase=Math.min(remainingBase, num(v.amount)>=remaining-1e-8 ? remainingBase : r2(num(v.amount)*docRate(d)));
+  return {version:1,invoiceId:d.id,amount:num(v.amount),rate:docRate(v),sourceRate:docRate(d),appliedBase,acc:v.acc,cashAcc:v.cashAcc,type:v.type,date:v.date};
+}
+function ensureFxAccounts() {
+  const defs=[['fxGain','أرباح فروقات الصرف','revenue'],['fxLoss','خسائر فروقات الصرف','expenses']];
+  for(const [id,name,parent] of defs) {
+    const p=acc(parent),existing=acc(id);
+    if(!p || (existing && (existing.parent!==parent || existing.type!==p.type || isGroup(existing))))
+      throw new Error('دليل حسابات فروقات الصرف غير صالح');
+  }
+  for(const [id,name,parent] of defs) if(!acc(id)) {
+    const p=acc(parent);
+    db.accounts.push({id,code:nextCode(p),name,type:p.type,parent,group:false,sys:true});
+    _acc=null;
+  }
+}
 function engine() {
   if (_eng) return _eng;
   const E = [], stock = {}, moves = [];
@@ -457,6 +501,15 @@ function engine() {
     const L = v.type === 'receipt'
       ? [{ acc: v.cashAcc, dr: amt, cr: 0 }, { acc: v.acc, dr: 0, cr: amt }]
       : [{ acc: v.acc, dr: amt, cr: 0 }, { acc: v.cashAcc, dr: 0, cr: amt }];
+    const fx=validFxSettlement(v);
+    if(fx) {
+      // Cash is valued at the settlement rate; the receivable/payable at carrying value.
+      const partyLine=L.find(x=>x.acc===v.acc);
+      if(v.type==='receipt') partyLine.cr=fx.appliedBase; else partyLine.dr=fx.appliedBase;
+      const diff=r2((amt-fx.appliedBase)*(v.type==='receipt'?1:-1));
+      if(diff>0) L.push({acc:'fxGain',dr:0,cr:diff});
+      if(diff<0) L.push({acc:'fxLoss',dr:-diff,cr:0});
+    }
     E.push({ id: 'v-' + v.id, no: v.no, date: v.date, desc: `${v.type === 'receipt' ? 'سند قبض' : 'سند دفع'} رقم ${v.no} — ${accName(v.acc)}${v.note ? ' — ' + v.note : ''}${fxNote(v)}`, src: 'voucher', ref: v.id, lines: L });
   }
   db.entries.forEach(e => E.push({ ...e, src: 'manual' }));
