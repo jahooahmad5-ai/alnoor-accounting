@@ -99,8 +99,8 @@ V.invoice = (id, q, view) => {
   if (id !== 'new' && !orig) return go('#/invoices');
   const inv = orig ? clone(orig) : { id: null, type: INV_TYPES[q.type] ? q.type : 'sale', date: today(), pay: 'cash', cashAcc: isSeller() ? (myBox()?.id || '') : (cashAccounts()[0]?.id || ''), party: '', cur: 'base', rate: db.settings.rate || '', lines: [], discount: 0, note: '' };
   const postingEnabled = !isSeller() && db.settings.freezeNewCosts === '1';
-  const returnLink = !isSeller() && inv.type === 'saleReturn' && (postingEnabled || !!orig?.returnOf);
-  const originalSales = () => db.invoices.filter(d=>d.type==='sale' && d.id!==inv.id).slice().sort((a,b)=>b.date.localeCompare(a.date)||num(b.created)-num(a.created));
+  const returnLink = !isSeller() && ['saleReturn','purchaseReturn'].includes(inv.type) && (postingEnabled || !!orig?.returnOf);
+  const originalSales = () => db.invoices.filter(d=>d.type===(inv.type==='purchaseReturn'?'purchase':'sale') && d.id!==inv.id).slice().sort((a,b)=>b.date.localeCompare(a.date)||num(b.created)-num(a.created));
   const returnOptions = () => [['','— مرتجع غير مربوط (الطريقة السابقة) —'],...originalSales().map(d=>[d.id,'رقم '+d.no+' — '+d.date+' — '+(accName(d.party)||'نقدي')])];
   // مسودة الفاتورة الجديدة: بتنحفظ أول بأول حتى ما يضيع شي إذا انسكّر البرنامج أو عمل تحديث
   // الفاتورة الجديدة إلها مسودة، والفاتورة المحفوظة إلها مسودة تعديلات لحالها
@@ -200,10 +200,10 @@ V.invoice = (id, q, view) => {
         ${isSeller() ? '' : `<button type="button" class="mini new-party" data-act="newParty">➕ ${sideSale ? 'زبون' : 'مورد'} جديد</button>`}</div>
       ${field({ k: 'cur', l: 'عملة الفاتورة', t: 'select', opts: curOpts() }, inv.cur)}
       <div id="rateWrap">${field({ k: 'rate', l: `سعر الصرف (${cur()} لكل 1 ${FX().sym})`, t: 'number' }, inv.rate)}</div>
-      ${returnLink ? field({k:'returnOf',l:'فاتورة المبيع الأصلية (اختياري)',t:'select',opts:returnOptions(),full:1},inv.returnOf||'') : ''}
+      ${returnLink ? field({k:'returnOf',l:'الفاتورة الأصلية (اختياري)',t:'select',opts:returnOptions(),full:1},inv.returnOf||'') : ''}
     </div>
     ${orig && validCostPosting(orig) ? '<p class="ok">✓ تكلفة هذه الفاتورة مثبتة؛ لتصحيح القيم المالية استخدم مستنداً تصحيحياً بدلاً من تعديلها.</p>' : ''}
-    ${returnLink ? '<p class="muted">المرتجع المرتبط يعكس التكلفة الأصلية للكمية المرتجعة؛ تأكد من المرتجعات السابقة غير المرتبطة قبل الحفظ.</p>' : ''}
+    ${returnLink ? '<p class="muted">'+(inv.type==='purchaseReturn'?'مرتجع الشراء المرتبط يخرج المخزون بتكلفة المتوسط المرجح وقت المرتجع، والفرق عن قيمة المورد يُعالج ضمن تكلفة المبيعات.':'المرتجع المرتبط يعكس تكلفة المبيع الأصلية للكمية المرتجعة.')+' تأكد من المرتجعات السابقة غير المرتبطة قبل الحفظ.</p>' : ''}
     ${!items.length ? `<p class="bad">لا توجد مواد. <a href="#/items">أضف مواد أولاً</a>.</p>` : ''}
   </div>
   <div class="card">
