@@ -98,6 +98,10 @@ V.invoice = (id, q, view) => {
   const orig = id === 'new' ? null : db.invoices.find(x => x.id === id);
   if (id !== 'new' && !orig) return go('#/invoices');
   const inv = orig ? clone(orig) : { id: null, type: INV_TYPES[q.type] ? q.type : 'sale', date: today(), pay: 'cash', cashAcc: isSeller() ? (myBox()?.id || '') : (cashAccounts()[0]?.id || ''), party: '', cur: 'base', rate: db.settings.rate || '', lines: [], discount: 0, note: '' };
+  const postingEnabled = !isSeller() && db.settings.freezeNewCosts === '1';
+  const returnLink = !isSeller() && inv.type === 'saleReturn' && (postingEnabled || !!orig?.returnOf);
+  const originalSales = () => db.invoices.filter(d=>d.type==='sale' && d.id!==inv.id).slice().sort((a,b)=>b.date.localeCompare(a.date)||num(b.created)-num(a.created));
+  const returnOptions = () => [['','— مرتجع غير مربوط (الطريقة السابقة) —'],...originalSales().map(d=>[d.id,'رقم '+d.no+' — '+d.date+' — '+(accName(d.party)||'نقدي')])];
   // مسودة الفاتورة الجديدة: بتنحفظ أول بأول حتى ما يضيع شي إذا انسكّر البرنامج أو عمل تحديث
   // الفاتورة الجديدة إلها مسودة، والفاتورة المحفوظة إلها مسودة تعديلات لحالها
   const DRAFT = orig ? 'daftar_draft_edit_' + orig.id : 'daftar_draft_' + inv.type;
@@ -196,7 +200,10 @@ V.invoice = (id, q, view) => {
         ${isSeller() ? '' : `<button type="button" class="mini new-party" data-act="newParty">➕ ${sideSale ? 'زبون' : 'مورد'} جديد</button>`}</div>
       ${field({ k: 'cur', l: 'عملة الفاتورة', t: 'select', opts: curOpts() }, inv.cur)}
       <div id="rateWrap">${field({ k: 'rate', l: `سعر الصرف (${cur()} لكل 1 ${FX().sym})`, t: 'number' }, inv.rate)}</div>
+      ${returnLink ? field({k:'returnOf',l:'فاتورة المبيع الأصلية (اختياري)',t:'select',opts:returnOptions(),full:1},inv.returnOf||'') : ''}
     </div>
+    ${orig && validCostPosting(orig) ? '<p class="ok">✓ تكلفة هذه الفاتورة مثبتة؛ لتصحيح القيم المالية استخدم مستنداً تصحيحياً بدلاً من تعديلها.</p>' : ''}
+    ${returnLink ? '<p class="muted">المرتجع المرتبط يعكس التكلفة الأصلية للكمية المرتجعة؛ تأكد من المرتجعات السابقة غير المرتبطة قبل الحفظ.</p>' : ''}
     ${!items.length ? `<p class="bad">لا توجد مواد. <a href="#/items">أضف مواد أولاً</a>.</p>` : ''}
   </div>
   <div class="card">
@@ -892,14 +899,33 @@ V.invoice = (id, q, view) => {
         if (!confirm(`⚠️ ${isSeller() ? 'هذه الكمية أكثر مما معك في السيارة' : `هذه الكمية أكثر مما في سيارة ${cn}`}:\n${msg}\n\nهل تريد المتابعة؟`)) return;
       }
     }
-    // أسعار ناقصة ببطاقة المادة: منعبّيها بس بعد ما مرقت كل الفحوصات (إذا لغيت الحفظ ما بيتغيّر شي)
-    if (inv.type === 'sale') lines.forEach(l => { const it = db.items.find(x => x.id === l.item); if (it) fillPrices(it, toBase(l.price)); });
     const out = { ...inv, date: val('date'), pay, party, cashAcc: pay === 'cash' ? cashAcc : '', cur: inv.cur, rate: inv.cur === 'fx' ? rate() : '', discount: num(val('discount')), addition: num(val('addition')), addNote: val('addNote').trim(), note: val('note'), lines };
+    if (returnLink) {
+      const link = $('[name=returnOf]',view)?.value || '';
+      if (link) out.returnOf=link; else delete out.returnOf;
+    }
+    if (orig && validCostPosting(orig) && costPostingKey(orig)!==costPostingKey(out))
+      return toast('التكلفة مثبتة: لا يمكن تغيير القيم المالية للفاتورة؛ استخدم مستنداً تصحيحياً',1);
+    if (!orig) {
+      out.id=uid(); out.created=Date.now();
+      if (out.returnOf) {
+        try { out.costPosting=createLinkedReturnPosting(out); }
+        catch(e) { return toast(e.message,1); }
+      } else if (postingEnabled && out.type==='sale') {
+        out.costPosting=createSaleCostPosting(out) || undefined;
+        if (!out.costPosting && !confirm('تعذّر تثبيت تكلفة فعلية لهذه الفاتورة (مخزون ناقص أو تكلفة غير مؤكدة). هل تريد الحفظ بالطريقة التقديرية السابقة؟')) return;
+      }
+    } else if (out.returnOf && !validCostPosting(orig)) {
+      // Do not retrofit historical documents silently.
+      if (out.returnOf!==orig.returnOf) return toast('ربط التكلفة متاح للمرتجعات الجديدة فقط',1);
+    }
+    // أسعار ناقصة ببطاقة المادة: منعبّيها بعد اجتياز جميع الفحوصات.
+    if (inv.type==='sale') lines.forEach(l=>{const it=db.items.find(x=>x.id===l.item);if(it) fillPrices(it,toBase(l.price));});
     if (!orig) {
       // فواتير المندوب: معزولة بترقيم لحالها واسمه عليها
       if (isSeller()) out.rep = myRep();
       if (isSeller() && db.settings.waAuto === '1' && party && !isWalkin(party)) out.waReq = Date.now();
-      delete out.nl; out.id = uid(); Object.assign(out, newNo(out.type + (out.rep ? '@' + out.rep : ''))); out.created = Date.now(); db.invoices.push(out);
+      delete out.nl; Object.assign(out, newNo(out.type + (out.rep ? '@' + out.rep : ''))); db.invoices.push(out);
     }
     else {
       // منلاقي الفاتورة برقمها (id) مش بالكائن — حتى لو المزامنة جدّدتها بالخلفية ما يضيع الحفظ
@@ -1024,7 +1050,7 @@ V.invoice = (id, q, view) => {
     print: () => printDoc(invoiceHtml(orig)),
     wa: () => (isSeller() ? repWaAsk('invoices', orig) : waSendDoc('invoices', orig)),
     receipt: () => window.Receipt && Receipt.open(orig),
-    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
+    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
   });
   // ما في طلعة من الفاتورة إلا بالحفظ أو الحذف (أو التراجع عن التعديلات على فاتورة محفوظة)
   leaveGuard = {
