@@ -124,7 +124,7 @@ const repName = () => { try { return localStorage.getItem(REP_KEY) || ''; } catc
 const myRep = () => (isSeller() && (repName() || (window.Cloud && Cloud.info().email) || 'مندوب')) || '';
 const repTag = i => (i && i.rep ? ` — مندوب: ${i.rep}` : '');
 // دفعات الفاتورة (سندات مربوطة فيها) — بعملة السند، ومحوّلة لليرة
-const paidBase = inv => db.vouchers.filter(v => v.inv === inv.id).reduce((x, v) => x + num(v.amount) * docRate(v), 0);
+const paidBase = inv => db.vouchers.filter(v => voucherInvoiceId(v) === inv.id).reduce((x, v) => x + voucherAppliedBase(v), 0);
 const repTagH = i => esc(repTag(i)); // للـ HTML (اسم المندوب جاي من موبايل تاني — ما منثق فيه)
 const typeCls = t => (INV_TYPES[t] ? t : ''); // نوع الفاتورة كـ class: بس من الأنواع المعروفة
 // صندوق خاص لكل مندوب (بينعمل عند المدير لما يفعّل موبايله، وبيوصل للمندوب بالمزامنة)
