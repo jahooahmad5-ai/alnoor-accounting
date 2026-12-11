@@ -268,6 +268,13 @@ select pg_temp.expect('excess linked return blocked',pg_temp.run('boss',pg_temp.
 select pg_temp.expect('owner cannot delete source sale',pg_temp.run('boss',$$delete from records where id='frozen_sale'$$),'denied');
 select pg_temp.expect('record key cannot be changed',pg_temp.run('boss',$$update records set id='changed_key' where id='frozen_sale'$$),'denied');
 
+-- Linked purchase returns retain the source invoice and reject excess or wrong-type links.
+select pg_temp.expect('owner creates source purchase',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','pr_source','{"type":"purchase","date":"2026-03-01","party":"supplier","lines":[{"item":"it1","qty":10,"price":300}]}')$$)),'rows:1');
+select pg_temp.expect('owner links purchase return',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','pr_return','{"type":"purchaseReturn","date":"2026-03-02","party":"supplier","returnOf":"pr_source","lines":[{"item":"it1","qty":4,"price":300}],"costPosting":{"version":1,"key":"test","costs":[800]}}')$$)),'rows:1');
+select pg_temp.expect('purchase return exceeding source blocked',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','pr_over','{"type":"purchaseReturn","date":"2026-03-02","party":"supplier","returnOf":"pr_source","lines":[{"item":"it1","qty":7,"price":300}],"costPosting":{"version":1,"key":"test","costs":[1400]}}')$$)),'denied');
+select pg_temp.expect('purchase return wrong source type blocked',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','pr_wrong','{"type":"purchaseReturn","date":"2026-03-02","party":"customer","returnOf":"frozen_sale","lines":[{"item":"it1","qty":1,"price":1000}],"costPosting":{"version":1,"key":"test","costs":[250]}}')$$)),'denied');
+select pg_temp.expect('cannot alter linked purchase source',pg_temp.run('boss',$$update records set data=jsonb_set(data,'{lines,0,qty}','20') where id='pr_source'$$),'denied');
+
 -- Realized FX: allocate the original carrying amount, independently of cash exchanged.
 select pg_temp.expect('owner creates FX gain and loss accounts',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','accounts','fxGain','{"type":"revenue"}'),('C1','accounts','fxLoss','{"type":"expense"}')$$)),'rows:2');
 select pg_temp.expect('owner creates foreign invoice',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','fx_invoice','{"type":"sale","date":"2026-03-01","pay":"credit","party":"customer","cur":"fx","rate":10,"lines":[{"qty":1,"price":100}]}')$$)),'rows:1');
