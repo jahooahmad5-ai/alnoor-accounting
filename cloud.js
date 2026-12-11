@@ -143,7 +143,7 @@ const Cloud = (() => {
           }
         }
         if (bad) {
-          st.lastPull = null; saveSt();
+          st.lastPull = null; st.privateRev=null; saveSt();
           toast(`⚠️ ${bad} تعديل لم تقبله السحابة (مسموح للمدير فقط) — أُعيدت النسخة الأصلية${st.owner ? '' : '، وأُرسل تعديلك إلى المدير ليقرّر'}`, 1);
         }
       }
@@ -301,8 +301,8 @@ const Cloud = (() => {
   }
   async function pullPrivate(mode) {
     if(!mode.name || typeof mode.revision!=='string') throw new Error('هوية نقطة البيع غير مؤكدة');
-    if(st.privateSales===st.company && st.privateRev===mode.revision && !pullNeedsWrite) return false;
-    const company=st.company, staged={...seed(),accounts:[],items:[],groups:[],invoices:[],vouchers:[],entries:[],transfers:[],seq:{...db.seq}};
+    if(st.privateSales===st.company && db.__salesProjection===st.company && st.privateRev===mode.revision && !pullNeedsWrite) return false;
+    const company=st.company, staged={...seed(),__salesProjection:company,accounts:[],items:[],groups:[],invoices:[],vouchers:[],entries:[],transfers:[],seq:{...db.seq}};
     let kind='',id='';
     for(;;) {
       const rows=await http('/rest/v1/rpc/sales_private_page',{method:'POST',body:JSON.stringify({p_company:company,p_after_kind:kind,p_after_id:id,p_limit:500})});
@@ -331,6 +331,10 @@ const Cloud = (() => {
       const i=staged[k].findIndex(x=>x.id===d.id);
       if(i<0) staged[k].push(d); else staged[k][i]=d;
     }
+    // Persist the scope marker FIRST; a crash between writes must not let an owner
+    // session upload a redacted snapshot as a complete company database.
+    st.privateSales=company; st.privateRev=null;
+    if(!saveSt()) throw new Error('تعذّر حفظ نطاق الصلاحيات — لم تُستبدل البيانات');
     const raw=JSON.stringify(staged);
     if(window.Store) { if(!(await Store.write(raw))) throw new Error('تعذّر حفظ نسخة نقطة البيع؛ لم تُستبدل البيانات'); }
     else localStorage.setItem(DBKEY,raw);
@@ -344,19 +348,22 @@ const Cloud = (() => {
   async function pull() {
     const mode=await privacyMode();
     if(mode.enabled) return pullPrivate(mode);
-    const leavingPrivacy=!!st.privateSales;
+    const leavingPrivacy=!!(st.privateSales||db.__salesProjection);
     if(leavingPrivacy) st.lastPull=null;
-    let changed = false, first = true, since = st.lastPull, newest = st.lastPull, remoteSeq = null;
+    let changed = false, first = true, since = st.lastPull, newest = st.lastPull, remoteSeq = null, cursor=null;
     // تنزيل كامل بموبايل المندوب: منعرف شو الحسابات اللي بالسحابة (الباقي ضافه هو وما وصل للمدير)
     const seen = !since && !st.coll && typeof isSeller === 'function' && isSeller() ? new Set() : null;
     // محصّل الديون: كل فترة تنزيل كامل، ويلي ما عاد يوصلنا (زبون انشال منه، فاتورة انتقلت لزبون تاني) بينمسح من عنده
     const all = !since && (st.coll || leavingPrivacy) ? new Set() : null;
     for (;;) {
-      let q = `/rest/v1/records?company_id=eq.${st.company}&select=kind,id,data,deleted,updated_at&order=updated_at.asc&limit=1000`;
-      if (since) {
-        // تداخل 10 ثوانٍ في أول صفحة حتى لا تضيع أي تعديلات متزامنة
-        const s = first ? new Date(new Date(since).getTime() - 10000).toISOString() : since;
-        q += `&updated_at=gt.${encodeURIComponent(s)}`;
+      let q = '/rest/v1/records?company_id=eq.'+encodeURIComponent(st.company)+'&select=kind,id,data,deleted,updated_at&order=updated_at.asc,kind.asc,id.asc&limit=1000';
+      if(cursor) {
+        // A timestamp alone can skip rows sharing the last page's timestamp.
+        const literal=v=>'"'+String(v).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
+        const t=literal(cursor.updated_at),k=literal(cursor.kind),i=literal(cursor.id);
+        q+='&or='+encodeURIComponent('(updated_at.gt.'+t+',and(updated_at.eq.'+t+',kind.gt.'+k+'),and(updated_at.eq.'+t+',kind.eq.'+k+',id.gt.'+i+'))');
+      } else if(since && Number.isFinite(Date.parse(since))) {
+        q+='&updated_at=gt.'+encodeURIComponent(new Date(Date.parse(since)-10000).toISOString());
       }
       const rows = await http(q);
       if (window.__savingDocument) { pullNeedsWrite = pullNeedsWrite || changed; throw new Error('تأجل التنزيل إلى ما بعد حفظ المستند'); }
@@ -368,8 +375,12 @@ const Cloud = (() => {
         since = r.updated_at;
         if (!newest || new Date(r.updated_at) > new Date(newest)) newest = r.updated_at;
       }
-      first = false;
-      if (rows.length < 1000) break;
+      first=false;
+      if(rows.length<1000) break;
+      const next=rows[rows.length-1];
+      if(cursor && next.updated_at===cursor.updated_at && next.kind===cursor.kind && next.id===cursor.id)
+        throw new Error('توقف مؤشر التنزيل — لم تُعتمد مزامنة ناقصة');
+      cursor=next;
     }
     if (all) {
       for (const k of KINDS) {
@@ -393,6 +404,7 @@ const Cloud = (() => {
       }
     }
     if (rejected) { console.warn('daftar: rejected', rejected, 'invalid records from cloud'); rejected = 0; }
+    if(leavingPrivacy && db.__salesProjection) { delete db.__salesProjection; changed=true; }
     if (changed || pullNeedsWrite) {
       pullNeedsWrite = true;
       _eng = null; _acc = null;
@@ -482,7 +494,7 @@ const Cloud = (() => {
     if (!linked() || busy) return;
     if (!navigator.onLine) { lastErr = 'offline'; pill(); if (manual) toast('لا يوجد اتصال بالإنترنت — التغييرات محفوظة على الجهاز', 1); return; }
     // مرة وحدة على موبايل صاحب الشركة: رفع كل البيانات (يلي تعدّلت وقت كان تسجيل الدخول منتهي وما ارتفعت)
-    if(st.owner && st.privateSales) { lastErr='يجب إعادة فتح الشركة بحساب المدير قبل المزامنة'; pill(); return; }
+    if(st.owner && (st.privateSales || db.__salesProjection)) { lastErr='يجب إعادة فتح الشركة بحساب المدير قبل المزامنة'; pill(); return; }
     if (st.owner && !st.fullPush1) { markAllDirty(); st.fullPush1 = 1; saveSt(); }
     busy = true; pill();
     try {
@@ -744,10 +756,10 @@ const Cloud = (() => {
     const list = r.ok ? await r.json() : [];
     if (!list.length) throw new Error('هذا الحساب ليس صاحب شركة — استخدم إيميل المدير الذي أنشأ الشركة');
     if (pending() && !list.some(c => c.id === st.company)) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
-    if(st.privateSales && pending()) throw new Error('يجب رفع العمليات المعلّقة قبل تغيير الحساب');
+    if((st.privateSales||db.__salesProjection) && pending()) throw new Error('يجب رفع العمليات المعلّقة قبل تغيير الحساب');
     setSession(j); st.posReq = null;
     const same = list.find(c => c.id === st.company);
-    if(same && st.privateSales) { if(pending()) throw new Error('يجب رفع العمليات المعلّقة قبل فتح دفتر المدير'); await openCompany(same); return; }
+    if(same && (st.privateSales||db.__salesProjection)) { if(pending()) throw new Error('يجب رفع العمليات المعلّقة قبل فتح دفتر المدير'); await openCompany(same); return; }
     if (same) { st.owner = true; if (st.coll) { st.coll = null; st.collSig = ''; st.lastPull = null; } saveSt(); ownerHere(); setTimeout(() => sync(), 300); return; }
     await openCompany(list[0]);
   }
