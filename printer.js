@@ -71,6 +71,7 @@ const Receipt = (() => {
     txt(`${kindTxt} - ${inv.pay === 'cash' ? 'نقدي' : 'آجل'}`, { size: 26, bold: 1, align: 'c' });
     line();
     txt(`رقم الفاتورة ${inv.no}`, { size: 26, bold: 1, align: 'c' });
+    if (documentRef(inv)) txt(`Ref: ${documentRef(inv)}`, { size: 16, align: 'c' });
     if (inv.rep) txt(`المندوب: ${inv.rep}`, { size: 22, bold: 1, align: 'c' });
     txt(`تاريخ الفاتورة: ${inv.date}`, { size: 22 });
     if (tm) txt(`وقت الفاتورة: ${tm.toTimeString().slice(0, 8)}`, { size: 22 });
@@ -152,6 +153,7 @@ const Receipt = (() => {
     if (s.address) txt(s.address, { size: 20, align: 'c' });
     line();
     txt(`${isR ? 'سند قبض' : 'سند دفع'} رقم ${v.no}`, { size: 28, bold: 1, align: 'c' });
+    if (documentRef(v)) txt(`Ref: ${documentRef(v)}`, { size: 16, align: 'c' });
     if (v.rep) txt(`المندوب: ${v.rep}`, { size: 22, bold: 1, align: 'c' });
     txt(`التاريخ: ${v.date}`, { size: 22 });
     if (tm) txt(`الوقت: ${tm.toTimeString().slice(0, 8)}`, { size: 22 });
@@ -501,6 +503,7 @@ const Receipt = (() => {
     /* الرأس: يمين = جدول (التاريخ، التوقيت، الرقم، العملة) — النص = الشعار — يسار = الشركة */
     const tm = d.created ? new Date(d.created) : null;
     const info = [['التاريخ', d.date], ['التوقيت', tm ? tm.toTimeString().slice(0, 8) : ''], [isV ? 'رقم السند' : 'رقم الفاتورة', d.no], ['العملة', docCurName(d)]];
+    if (documentRef(d)) info.push(['المرجع الثابت', documentRef(d)]);
     if (d.rep) info.push(['المندوب', d.rep]);
     const head = () => {
       const rh = 44, lw = 150, vw = 270, hH = Math.max(info.length * rh, 200);
