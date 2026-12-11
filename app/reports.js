@@ -3,6 +3,18 @@
 // (جزء من app.js — الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض)
 
 /* ------------------------- التقارير ------------------------- */
+// A provisional cost is never a certified actual cost. Keep historical values unchanged;
+// disclose the estimated component rather than silently restating past accounts.
+function profitEstimateNote(from, to, accept = () => true) {
+  const ms = engine().moves.filter(m => (m.kind === 'sale' || m.kind === 'saleReturn') && m.est
+    && (!from || m.date >= from) && (!to || m.date <= to) && accept(m));
+  if (!ms.length) return '';
+  const n = new Set(ms.map(m => m.item)).size;
+  const amount = ms.reduce((a,m) => a + Math.abs(num(m.est) * num(m.estPrice)), 0);
+  return '<p class="pw-warn profit-estimate-note">⚠️ الربح المعروض تقديري جزئياً: توجد تكلفة غير مؤكدة لـ ' + n
+    + ' مادة، وقيمة الكلفة المحسوبة تقديرياً ' + fmt(amount) + ' ' + esc(cur())
+    + '. الأرقام المحاسبية لم تُغيّر؛ لا تعتمد الربح كنهائي حتى تتحقق من التكلفة الفعلية.</p>';
+}
 // أرباح كل زبون بفترة: من حركات المستودع (المبيع ناقص المرتجع) — الكلفة بالمتوسط المرجّح وقت البيع
 function custProfit(from, to) {
   const agg = {}, debts = sums();
@@ -156,7 +168,7 @@ V.report = (type, q, view) => {
     const nAuto = db.items.filter(it => buyAuto(it)).length, nNeg = negItems().length;
     const warn = (nAuto ? `<a class="pw-warn" href="#/report/autobuy?from=${esc(from)}&to=${esc(to)}">⚠️ ${nAuto} مادة سعر شرائها غير حقيقي (عُبّئ تلقائياً أو ناقص) — قد يكون الربح أكبر من الحقيقي ← <u>صحّحها</u></a>` : '')
       + (nNeg ? `<a class="pw-warn" href="#/items">⚠️ ${nNeg} مادة كميتها بالسالب (بيعت دون شراء، وكلفتها ناقصة) ← <u>🛒 شراء المواد السالبة</u></a>` : '');
-    body = warn + table(['البند', 'المبلغ', ...(oc ? ['بالقديم'] : [])], rv.html + ex.html, `<tr><td>${net >= 0 ? 'صافي الربح' : 'صافي الخسارة'}</td><td class="n ${net < 0 ? 'neg' : 'pos'}">${fmt(Math.abs(net))}</td>${oc ? `<td class="n ${net < 0 ? 'neg' : 'pos'}">${oldAmt(Math.abs(net))}</td>` : ''}</tr>`);
+    body = profitEstimateNote(from, to) + warn + table(['البند', 'المبلغ', ...(oc ? ['بالقديم'] : [])], rv.html + ex.html, `<tr><td>${net >= 0 ? 'صافي الربح' : 'صافي الخسارة'}</td><td class="n ${net < 0 ? 'neg' : 'pos'}">${fmt(Math.abs(net))}</td>${oc ? `<td class="n ${net < 0 ? 'neg' : 'pos'}">${oldAmt(Math.abs(net))}</td>` : ''}</tr>`);
   }
 
   if (type === 'balance') {
@@ -267,7 +279,7 @@ V.report = (type, q, view) => {
     const quick = [['اليوم', today(), today()], ['أمس', daysAgo(1), daysAgo(1)], ['هذا الأسبوع', isoLocal(wk), today()], ['هذا الشهر', today().slice(0, 8) + '01', today()], ['آخر 30 يوم', daysAgo(29), today()]];
     const unit = it => (it.unit ? ` <small class="muted">${esc(it.unit)}</small>` : '');
     const scope = itf ? esc(IT.get(itf).name) : gf === 'none' ? 'مواد بدون مجموعة' : gf ? esc(grp(gf).name) : '';
-    body = `<div class="sb-quick">${quick.map(([l, a, b]) => `<a class="btn${f0 === a && t0 === b ? ' pri' : ''}" href="${qs({ from: a, to: b })}">${l}</a>`).join('')}</div>` +
+    body = profitEstimateNote(f0, t0, m => ivs.has(m.ref) && IT.has(m.item) && inScope(IT.get(m.item))) + `<div class="sb-quick">${quick.map(([l, a, b]) => `<a class="btn${f0 === a && t0 === b ? ' pri' : ''}" href="${qs({ from: a, to: b })}">${l}</a>`).join('')}</div>` +
       `<p class="muted sb-scope">من ${esc(f0)} إلى ${esc(t0)}${rf ? ` — ${rf === '-' ? 'من جهازي' : '🧑‍💼 ' + esc(rf)}` : ''}${scope ? ` — <b>${scope}</b> <a href="${qs({ g: '', item: '' })}">✕</a>` : ''}</p>` +
       (!L.length ? '<p class="muted" style="text-align:center;padding:20px">لم يُبع شيء في هذه الفترة.</p>' : `
       <div class="kpis k3">${kpi('عدد القطع', fmt(r2(T.qty)), 'g')}${kpi('المبيعات (' + C + ')', fmt(r2(T.val)), 'p')}${kpi('الربح', `<span class="${cls(T.profit)}">${fmt(r2(T.profit))}</span>`, 'a')}</div>` +
@@ -291,9 +303,10 @@ V.report = (type, q, view) => {
     const oCol = v => (oc ? `<td class="n muted">${oldAmt(v)}</td>` : '');
     // دقة الربح: كل المبيعات إلها شراء؟ وإذا لأ، سعر الشراء يلي حسبنا فيه حقيقي؟
     const bad = P.est.filter(x => x.auto), nNeg = negItems().length;
+    const estimateNote = profitEstimateNote(day, day);
     const acc100 = !P.est.length
-      ? '<p class="ok dp-ok">✅ الربح دقيق: كل ما بيع في هذا اليوم له فاتورة شراء، والكلفة من سعر الشراء الحقيقي.</p>'
-      : `<div class="pw-warn dp-est">⚠️ ${P.est.length} مادة بيع منها أكثر من الموجود في المستودع (أي أن فاتورة شراء لم تُسجَّل) — حُسبت الكمية الناقصة <b>بسعر الشراء</b>:
+      ? (estimateNote || '<p class="ok dp-ok">✅ الربح دقيق وفق الكلفة المسجلة؛ لم تُستخدم تكلفة تقديرية لهذا اليوم.</p>')
+      : estimateNote + `<div class="pw-warn dp-est">⚠️ ${P.est.length} مادة بيع منها أكثر من الموجود في المستودع (أي أن فاتورة شراء لم تُسجَّل) — حُسبت الكمية الناقصة <b>بسعر الشراء</b>:
         <ul>${P.est.map(x => `<li><b>${esc(x.it.name)}</b>: ${fmt(x.qty)} × ${fmt(x.price)} = ${fmt(x.cost)} ${C}${x.auto ? ` <span class="bad">— ${x.auto === 'none' ? 'ليس لها سعر شراء' : 'سعر شرائها غير حقيقي (عُبّئ تلقائياً)'}</span>` : ''}</li>`).join('')}</ul>
         ${bad.length ? `<a href="#/report/autobuy?from=${esc(day)}&to=${esc(day)}">✏️ <u>اكتب سعر الشراء الحقيقي لـ ${bad.length} مادة</u> ليكون الربح دقيقاً</a><br>` : ''}
         ${nNeg ? '<a href="#/invoice/new?type=purchase&neg=1">🛒 <u>سجّل فاتورة الشراء المنسية</u> (شراء المواد السالبة)</a>' : ''}</div>`;
@@ -358,7 +371,7 @@ V.report = (type, q, view) => {
         <td>${lbl === 'عادي' ? '<span class="muted">عادي</span>' : `<span class="tag ${cls}">${lbl}</span>`}</td>
         <td class="n">${c.acc && r2(c.debt) > 0 ? fmt(c.debt) : '—'}</td></tr>`;
     }).join('');
-    body = !C.length ? '<p class="muted">لا توجد مبيعات في هذه الفترة.</p>' : `
+    body = !C.length ? '<p class="muted">لا توجد مبيعات في هذه الفترة.</p>' : profitEstimateNote(from, to) + `
       <div class="kpis k2">
         ${kpi('🏆 الأكثر ربحاً', `${esc(top.name)}<small class="muted cp-sub">ربح ${fmt(top.profit)} — نسبة ${P(top.margin)}</small>`, 'g')}
         ${kpi('📦 الأكثر سحب بضاعة', `${esc(topV.name)}<small class="muted cp-sub">مبيعات ${fmt(topV.val)} — نسبة ربح ${P(topV.margin)}</small>`, 'p')}
