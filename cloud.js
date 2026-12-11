@@ -29,7 +29,7 @@ const Cloud = (() => {
     return m;
   }
   function track() {
-    if (window.__tabInactive) return false;
+    if (window.__tabInactive || (st.owner && db.__salesProjection)) return false;
     const now = recs();
     let durable = true;
     // منسجّل التغييرات حتى لو انتهى تسجيل الدخول (الشركة لسا مربوطة) — هيك بترتفع أول ما ترجع تسجّل دخول
@@ -102,7 +102,7 @@ const Cloud = (() => {
       // تنزيل كامل من جديد (مرة وحدة، أو إذا انشالت تعديلات محلية): هيك بياخد أسعار المدير يلي كانت متجاهلة
       if (dropped || !st.fullPull1 || !st.fullPull2) { st.lastPull = null; st.fullPull1 = 1; st.fullPull2 = 1; saveSt(); }
     }
-    if(st.privateSales) {
+    if(st.privateSales || db.__salesProjection) {
       for(const d of db.invoices) if(d.stockOnly) delete st.dirty['invoices/'+d.id];
     }
     const keys = Object.keys(st.dirty); if (!keys.length) { if (!st.owner) await sendRejects(); return; }
