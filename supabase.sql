@@ -720,7 +720,7 @@ create trigger records_price_review before insert or update on public.records fo
 create or replace function public.guard_cost_posting() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $cost$
 declare c uuid; rid text; prior jsonb; proposed jsonb; source jsonb; src_id text; item_id text; sold numeric; returned numeric; qty numeric;
-declare metadata text[]:=array['note','waReq','waSent','waSkip','no','nl','previousNos','cp'];
+metadata text[]:=array['note','waReq','waSent','waSkip','no','nl','previousNos','cp'];
 begin
   if tg_op='DELETE' then
     c:=old.company_id; rid:=old.id; prior:=old.data;
@@ -733,7 +733,8 @@ begin
     if tg_op='UPDATE' then prior:=old.data;
     else select data into prior from public.records where company_id=c and kind='invoices' and id=rid; end if;
   end if;
-  if (prior ? 'costPosting') or exists(select 1 from public.records r where r.company_id=c and r.kind='invoices' and not r.deleted and r.data->>'returnOf'=rid) then
+  if (prior ? 'costPosting') or exists(select 1 from public.records r where r.company_id=c and not r.deleted
+      and ((r.kind='invoices' and r.data->>'returnOf'=rid) or (r.kind='vouchers' and r.data->'fxSettlement'->>'invoiceId'=rid))) then
     if tg_op='DELETE' then raise exception 'posted or linked invoice cannot be deleted'; end if;
     if new.deleted or (prior-metadata) is distinct from (proposed-metadata) then raise exception 'posted or linked invoice financial fields are immutable'; end if;
     return new;
@@ -767,3 +768,87 @@ end $cost$;
 revoke execute on function public.guard_cost_posting() from public,anon,authenticated;
 drop trigger if exists records_cost_posting on public.records;
 create trigger records_cost_posting before insert or update or delete on public.records for each row execute function public.guard_cost_posting();
+
+-- Record keys are immutable; a change of identity must never bypass document guards.
+create or replace function public.guard_record_identity() returns trigger
+language plpgsql as $identity$
+begin
+  if (new.company_id,new.kind,new.id) is distinct from (old.company_id,old.kind,old.id) then
+    raise exception 'record identity is immutable';
+  end if;
+  return new;
+end $identity$;
+revoke execute on function public.guard_record_identity() from public,anon,authenticated;
+drop trigger if exists records_identity on public.records;
+create trigger records_identity before update on public.records for each row execute function public.guard_record_identity();
+
+-- Explicit foreign-currency allocations: only new owner-created vouchers. Source and
+-- previously allocated carrying values are checked under a lock, not trusted from a device.
+create or replace function public.guard_fx_settlement() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $fx$
+declare c uuid; rid text; prior jsonb; proposed jsonb; p jsonb; source jsonb; src_id text;
+  source_rate numeric; cash_rate numeric; amount numeric; net numeric; paid numeric:=0; applied numeric:=0;
+  remaining numeric; remaining_base numeric; expected numeric; v jsonb; x jsonb; typ text;
+  metadata text[]:=array['note','waReq','waSent','waSkip','no','nl','previousNos'];
+begin
+  if tg_op='DELETE' then
+    if old.kind<>'vouchers' then return old; end if;
+    c:=old.company_id; rid:=old.id; prior:=old.data;
+    if not exists(select 1 from public.companies where id=c) then return old; end if;
+  else
+    if new.kind<>'vouchers' then return new; end if;
+    c:=new.company_id; rid:=new.id; proposed:=new.data;
+    if tg_op='UPDATE' then prior:=old.data;
+    else select data into prior from public.records where company_id=c and kind='vouchers' and id=rid; end if;
+  end if;
+  if (prior ? 'fxSettlement') or exists(select 1 from public.records r where r.company_id=c and r.kind='vouchers' and not r.deleted
+        and r.data->'fxSettlement'->>'invoiceId'=prior->>'inv') then
+    if tg_op='DELETE' then raise exception 'settled voucher cannot be deleted'; end if;
+    if new.deleted or (prior-metadata) is distinct from (proposed-metadata) then raise exception 'settled voucher financial fields are immutable'; end if;
+    return new;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  if proposed->>'inv' is not null and exists(select 1 from public.records r where r.company_id=c and r.kind='vouchers' and not r.deleted
+      and r.data->'fxSettlement'->>'invoiceId'=proposed->>'inv') then raise exception 'invoice already has explicit FX allocations'; end if;
+  if not (coalesce(proposed,'{}'::jsonb) ? 'fxSettlement') then return new; end if;
+  if not public.is_owner(c) then raise insufficient_privilege; end if;
+  if prior is not null or new.deleted or proposed ? 'inv' then raise exception 'FX allocation must be a new independent voucher'; end if;
+  p:=proposed->'fxSettlement'; src_id:=p->>'invoiceId';
+  if p->>'version' is distinct from '1' or proposed->>'cur' is distinct from 'fx' then raise exception 'invalid FX allocation'; end if;
+  select data into source from public.records where company_id=c and kind='invoices' and id=src_id and not deleted for update;
+  if source is null or source->>'cur' is distinct from 'fx' or source->>'pay' is distinct from 'credit'
+      or source->>'party' is distinct from proposed->>'acc' or source->>'date'>proposed->>'date'
+      or source->>'type' not in ('sale','purchase') then raise exception 'invalid source invoice for FX'; end if;
+  typ:=case when source->>'type'='sale' then 'receipt' else 'payment' end;
+  source_rate:=public.jnum(source->>'rate'); cash_rate:=public.jnum(proposed->>'rate'); amount:=public.jnum(proposed->>'amount');
+  if source_rate is null or source_rate<=0 or cash_rate is null or cash_rate<=0 or amount is null or amount<=0
+      or proposed->>'type' is distinct from typ or proposed->>'acc'=proposed->>'cashAcc'
+      or public.jnum(p->>'sourceRate') is distinct from source_rate or public.jnum(p->>'rate') is distinct from cash_rate
+      or public.jnum(p->>'amount') is distinct from amount or p->>'acc' is distinct from proposed->>'acc'
+      or p->>'cashAcc' is distinct from proposed->>'cashAcc' or p->>'type' is distinct from typ
+      or p->>'date' is distinct from proposed->>'date' then raise exception 'invalid FX allocation values'; end if;
+  select round(coalesce(sum(public.jnum(l->>'qty')*public.jnum(l->>'price')),0),2)
+    -round(coalesce(public.jnum(source->>'discount'),0),2)+round(coalesce(public.jnum(source->>'addition'),0),2)
+    into net from jsonb_array_elements(source->'lines') l;
+  for v in select data from public.records where company_id=c and kind='vouchers' and not deleted and id<>rid
+      and (data->>'inv'=src_id or data->'fxSettlement'->>'invoiceId'=src_id) loop
+    x:=v->'fxSettlement';
+    if x is null and (v->>'cur' is distinct from 'fx' or public.jnum(v->>'rate') is distinct from source_rate
+       or v->>'acc' is distinct from source->>'party' or v->>'type' is distinct from typ) then raise exception 'ambiguous earlier settlement'; end if;
+    paid:=paid+coalesce(public.jnum(v->>'amount'),0);
+    applied:=applied+case when x is null then round(public.jnum(v->>'amount')*public.jnum(v->>'rate'),2)
+      else coalesce(public.jnum(x->>'appliedBase'),0) end;
+  end loop;
+  remaining:=round(net-paid,2); remaining_base:=round(round(net*source_rate,2)-round(applied,2),2);
+  if remaining_base<0 or amount>remaining then raise exception 'FX settlement exceeds invoice balance'; end if;
+  expected:=least(remaining_base,case when amount=remaining then remaining_base else round(amount*source_rate,2) end);
+  if public.jnum(p->>'appliedBase') is distinct from expected then raise exception 'incorrect carrying amount'; end if;
+  if not exists(select 1 from public.records where company_id=c and kind='accounts' and id='fxGain' and not deleted and data->>'type'='revenue')
+      or not exists(select 1 from public.records where company_id=c and kind='accounts' and id='fxLoss' and not deleted and data->>'type'='expense') then
+    raise exception 'FX accounts not configured';
+  end if;
+  return new;
+end $fx$;
+revoke execute on function public.guard_fx_settlement() from public,anon,authenticated;
+drop trigger if exists records_fx_settlement on public.records;
+create trigger records_fx_settlement before insert or update or delete on public.records for each row execute function public.guard_fx_settlement();
