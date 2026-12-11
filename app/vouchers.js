@@ -39,6 +39,8 @@ V.voucher = (id, q, view) => {
   let accId = orig ? orig.acc : q.acc || '';
   // نسخة للتعديل: السند المحفوظ ما بيتغيّر إلا لما تكبس «حفظ»
   const v = orig ? { ...orig } : { date: today(), amount: '', cur: 'base', rate: db.settings.rate || '', note: '', cashAcc: cashAccounts()[0]?.id || '' };
+  const fxEnabled=!isSeller() && db.settings.realizedFx==='1';
+  let fxSource=validFxSettlement(orig)?.invoiceId || '';
   if (!orig) reserveNo(type);
   const boxes = cashAccounts();
   const draw = () => {
@@ -68,6 +70,8 @@ V.voucher = (id, q, view) => {
       </div>
       <input name="rate" class="vp-in" type="number" step="any" inputmode="decimal" placeholder="سعر الصرف (${esc(cur())} لكل 1 ${esc(FX().sym)})" value="${esc(v.rate)}" ${v.cur === 'fx' ? '' : 'hidden'}>
       <small class="vp-old" id="vpOld"></small>
+      ${fxEnabled || validFxSettlement(orig) ? field({k:'fxSource',l:'تسديد فاتورة أجنبية (اختياري)',t:'select',opts:[['','— سند عادي —'],...db.invoices.filter(d=>d.cur==='fx' && d.pay==='credit' && d.party===accId && d.type===(isR?'sale':'purchase')).map(d=>[d.id,'رقم '+d.no+' — '+d.date])]},fxSource) : ''}
+      ${validFxSettlement(orig) ? '<p class="ok">فرق الصرف مثبت في قيد مستقل؛ لا يمكن تعديل بياناته المالية.</p>' : ''}
       <input name="note" class="vp-in" placeholder="📝 ملاحظات (اختياري)" value="${esc(v.note || '')}">
       ${boxes.length > 1 ? `<select name="cashAcc" class="vp-in">${boxes.map(bx => `<option value="${bx.id}"${v.cashAcc === bx.id ? ' selected' : ''}>💰 ${isR ? 'إلى' : 'من'}: ${esc(bx.name)}</option>`).join('')}</select>` : ''}
       <button type="button" class="vp-save" data-act="save">💾 ${orig ? 'حفظ التعديلات' : custMode ? 'حفظ الدفعة' : 'حفظ السند'}</button>
@@ -92,7 +96,7 @@ V.voucher = (id, q, view) => {
       rt.hidden = !fx;
       old.textContent = !x ? '' : fx && !R ? 'اكتب سعر الصرف' : `${fx ? `= ${fmt(r2(base))} ${cur()} — ` : ''}${oldOn() ? 'بالعملة القديمة: ' + oldAmt(base) : ''}`;
     };
-    view.oninput = view.onchange = () => { v.date = $('[name=date]', view).value; v.amount = am.value; v.cur = cu.value; v.rate = rt.value; v.note = $('[name=note]', view).value; const bx = $('[name=cashAcc]', view); if (bx) v.cashAcc = bx.value; upd(); };
+    view.oninput = view.onchange = () => { v.date = $('[name=date]', view).value; v.amount = am.value; v.cur = cu.value; v.rate = rt.value; v.note = $('[name=note]', view).value; const bx = $('[name=cashAcc]', view); if (bx) v.cashAcc = bx.value; const fx=$('[name=fxSource]',view); if(fx) fxSource=fx.value; upd(); };
     upd();
   };
   const pick = () => {
@@ -113,6 +117,13 @@ V.voucher = (id, q, view) => {
     if (v.cur === 'fx' && R <= 0) return toast('أدخل سعر الصرف', 1);
     if (!v.cashAcc) return toast('لا يوجد صندوق', 1);
     const o = { date: v.date, amount, acc: accId, cashAcc: v.cashAcc, note: v.note || '', cur: v.cur, rate: v.cur === 'fx' ? R : '' };
+    if (orig && validFxSettlement(orig) && (!validFxSettlement({...orig,...o,type}) || fxSource!==orig.fxSettlement.invoiceId))
+      return toast('لا يمكن تغيير سند تسوية مثبت؛ استخدم قيداً تصحيحياً',1);
+    if (orig && !validFxSettlement(orig) && fxSource) return toast('تسوية الصرف متاحة للسندات الجديدة فقط',1);
+    if (!orig && fxSource) {
+      try { o.fxSettlement=makeFxSettlement({...o,type},fxSource); ensureFxAccounts(); }
+      catch(e) { return toast(e.message,1); }
+    }
     let sv = orig;
     // تغيّر نوع السند (قبض ↔ دفع): بياخد رقم جديد من سلسلة النوع الجديد (حتى ما يتكرر)
     if (orig) { const nt = orig.type !== type; if (nt) { delete orig.nl; } Object.assign(orig, o, { type }, nt ? newNo(type) : {}); }
@@ -148,7 +159,7 @@ V.voucher = (id, q, view) => {
     calc: () => { $('[name=amount]', view).focus(); if (window.Calc) Calc.toggle(); },
     share: () => (orig ? voucherPrintAsk(orig) : toast('احفظ السند أولاً', 1)),
     another: () => go('#/voucher/new?type=' + type + mq),
-    del: async () => { if (!canSaveDocument() || !confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/vouchers'); },
+    del: async () => { if (!canSaveDocument()) return; if (validFxSettlement(orig)) return toast('لا يمكن حذف تسوية صرف مثبتة؛ استخدم قيداً تصحيحياً',1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/vouchers'); },
     settle: () => settleDebt(accId),
     openMv: k => { const [src, ref] = k.split(':'); if (src === 'invoice') go('#/invoice/' + ref); else if (src === 'voucher' && ref !== (orig && orig.id)) go('#/voucher/' + ref); },
   });
@@ -201,6 +212,7 @@ function voucherForm(v, type, preAcc, back) {
       if (d.cur === 'fx' && R <= 0) { toast('أدخل سعر الصرف', 1); return false; }
       const o = { date: d.date, amount, acc: d.acc, cashAcc: d.cashAcc, note: d.note, cur: d.cur, rate: d.cur === 'fx' ? R : '' };
       let nv = null;
+      if (v && validFxSettlement(v) && !validFxSettlement({...v,...o})) return toast('لا يمكن تعديل بيانات تسوية صرف مثبتة',1), false;
       if (v) Object.assign(v, o); else db.vouchers.push(nv = { id: uid(), type, ...newNo(type), created: Date.now(), ...o });
       if (!(await saveConfirmed())) return false;
       toast('تم حفظ السند'); go(back || '#/vouchers?t=' + type);
@@ -216,7 +228,7 @@ function voucherForm(v, type, preAcc, back) {
   };
   f.oninput = f.onchange = upd; upd(); amountOldHint(f);
   if (v) {
-    $('#vDel').onclick = async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف غير متاح في وضع البائع', 1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== v.id); if (!(await saveConfirmed())) return; $('#dlg').close(); route(); };
+    $('#vDel').onclick = async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف غير متاح في وضع البائع', 1); if (validFxSettlement(v)) return toast('لا يمكن حذف تسوية صرف مثبتة',1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== v.id); if (!(await saveConfirmed())) return; $('#dlg').close(); route(); };
     $('#vPrint').onclick = () => { $('#dlg').close(); printDoc(voucherHtml(v)); };
     const bt = $('#vBt'); if (bt) bt.onclick = () => { $('#dlg').close(); Receipt.printDirect(v); };
     $('#vRc').onclick = () => { $('#dlg').close(); Receipt.open(v); };
@@ -230,6 +242,7 @@ function voucherHtml(v) {
   <table><tbody><tr><th>التاريخ</th><td>${esc(v.date)}</td></tr><tr><th>${isR ? 'استلمنا من' : 'دفعنا إلى'}</th><td>${esc(accName(v.acc))}</td></tr>
   <tr><th>المبلغ</th><td>${fmt(v.amount)} ${esc(docSym(v))} — بالعملة القديمة: ${oldAmt(v.amount * docRate(v))}</td></tr><tr><th>المبلغ كتابةً</th><td>${esc(moneyWords(v.amount, v))}</td></tr>
   ${v.cur === 'fx' ? `<tr><th>سعر الصرف</th><td>${fmt(v.rate)} — المعادل: ${fmt(v.amount * num(v.rate))} ${esc(cur())}</td></tr>` : ''}
+  ${validFxSettlement(v) ? `<tr><th>المبلغ المسدّد من الفاتورة</th><td>${fmt(v.fxSettlement.appliedBase)} ${esc(cur())} — فرق الصرف ${fmt(r2(num(v.amount)*docRate(v)-v.fxSettlement.appliedBase))}</td></tr>` : ''}
   <tr><th>البيان</th><td>${esc(v.note || '')}</td></tr><tr><th>${isR ? 'إلى الصندوق' : 'من الصندوق'}</th><td>${esc(accName(v.cashAcc))}</td></tr></tbody></table>
   <div class="psign"><span>${isR ? 'توقيع الدافع' : 'توقيع المستلم'}</span><span>توقيع المحاسب</span></div>`;
 }
