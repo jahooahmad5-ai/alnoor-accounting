@@ -4,6 +4,33 @@ const { page, OWNER, REP } = require('./helpers');
 
 module.exports = [
   {
+    name: 'hardening: linked purchase return uses carrying cost, respects stock and leaves old entries unchanged',
+    fn: async base=>{
+      const p=await page(base,{cloud:OWNER});await p.context().setOffline(true);
+      const result=await p.evaluate(async()=>{
+        const item='purchase_return_item';
+        db.items.push({id:item,name:'مادة',openQty:10,openCost:10});
+        const mk=(id,type,date,qty,price,extra={})=>({id,type,no:1,date,created:1,party:'cash',cashAcc:'cash',pay:'cash',cur:'base',rate:'',discount:0,addition:0,lines:[{item,qty,price}],...extra});
+        const source=mk('pr_source','purchase','2026-03-01',10,30);
+        db.invoices.push(source);await save();
+        const old=JSON.stringify(engine().entries);
+        const ret=mk('pr_return','purchaseReturn','2026-03-02',4,30,{returnOf:source.id});
+        ret.costPosting=createLinkedReturnPosting(ret);
+        db.invoices.push(ret);await save();
+        let excess=false,missingStock=false;
+        try{createLinkedReturnPosting(mk('pr_over','purchaseReturn','2026-03-03',7,30,{returnOf:source.id}));}catch(e){excess=true;}
+        db.invoices.push(mk('pr_sale','sale','2026-03-03',15,40));await save();
+        try{createLinkedReturnPosting(mk('pr_empty','purchaseReturn','2026-03-04',2,30,{returnOf:source.id}));}catch(e){missingStock=true;}
+        const E=engine(),m=E.moves.find(x=>x.ref===ret.id),j=E.entries.find(x=>x.ref===ret.id);
+        return {cost:m.cost,credit:j.lines.find(l=>l.acc==='inventory').cr,balanced:j.lines.reduce((a,l)=>a+l.dr-l.cr,0),
+          oldUnchanged:old===JSON.stringify(E.entries.filter(e=>e.ref===source.id||e.id==='open-stock')),excess,missingStock};
+      });
+      assert.deepStrictEqual(result,{cost:80,credit:80,balanced:0,oldUnchanged:true,excess:true,missingStock:true});
+      await p.context().close();
+    },
+  },
+
+  {
     name: 'hardening: restricted sales sync preserves stock quantities and removes financial-only cache',
     fn: async base=>{
       const p=await page(base,{cloud:REP,ls:{daftar_rep_name:'محمد'}});
