@@ -1,0 +1,33 @@
+name: إبقاء قاعدة البيانات صاحية
+
+# Supabase (الخطة المجانية) بيوقّف المشروع إذا ما انستعمل 7 أيام.
+# هالشغلة بتنادي دالة ping() (بـ supabase.sql) كل يوم بالمفتاح العام (نفسه يلي بـ config.js) — بترجّع 1 بس،
+# ما بتشوف ولا بتغيّر أي بيانات، بس الطلب بيوصل لقاعدة البيانات وهيك ما بتنعتبر مهجورة.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    name: طلب صغير لقاعدة البيانات
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: ping
+        run: |
+          URL=$(grep -oE "url: *'[^']+'" config.js | sed -E "s/url: *'([^']+)'/\1/")
+          KEY=$(grep -oE "key: *'[^']+'" config.js | sed -E "s/key: *'([^']+)'/\1/")
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then echo "ما في رابط سحابة بـ config.js — ما في شي نعمله"; exit 0; fi
+          for i in 1 2 3; do
+            code=$(curl -s -o /tmp/out -w '%{http_code}' -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}') || code=000
+            echo "محاولة $i: $code $(cat /tmp/out 2>/dev/null)"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::قاعدة البيانات ما ردّت — يمكن المشروع موقّف بـ Supabase (افتحه من supabase.com واكبس Restore)"
+          exit 1
