@@ -505,3 +505,128 @@ begin
 end $$;
 revoke execute on function public.admin_companies() from anon;
 revoke execute on function public.admin_set_until(uuid, timestamptz) from anon;
+
+
+-- ===================== سجل تدقيق محاسبي (إضافي، بلا تعديل للسجلات القديمة) =====================
+-- يسجل فقط التغييرات الفعلية بعد التفعيل، ولا يعيد كتابة أي مستند سابق.
+create table if not exists public.record_audit (
+  audit_id bigint generated always as identity primary key,
+  company_id uuid not null references public.companies(id) on delete cascade,
+  kind text not null,
+  record_id text not null,
+  operation text not null check (operation in ('insert','update','delete')),
+  old_data jsonb,
+  new_data jsonb,
+  old_deleted boolean,
+  new_deleted boolean,
+  actor uuid,
+  changed_at timestamptz not null default clock_timestamp()
+);
+create index if not exists record_audit_company_idx on public.record_audit(company_id, changed_at desc);
+alter table public.record_audit enable row level security;
+revoke all on public.record_audit from public, anon, authenticated;
+grant select on public.record_audit to authenticated;
+drop policy if exists audit_owner_read on public.record_audit;
+create policy audit_owner_read on public.record_audit for select to authenticated
+  using (public.is_owner(company_id));
+
+create or replace function public.audit_financial_record() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public as $audit$
+begin
+  if tg_op = 'DELETE' then
+    -- A company deletion cascades its audit data; do not recreate it.
+    if old.kind in ('invoices','vouchers','entries','transfers')
+      and exists (select 1 from public.companies where id=old.company_id) then
+      insert into public.record_audit(company_id,kind,record_id,operation,old_data,old_deleted,actor)
+        values(old.company_id,old.kind,old.id,'delete',old.data,old.deleted,auth.uid());
+    end if;
+    return old;
+  end if;
+  if new.kind not in ('invoices','vouchers','entries','transfers') then return new; end if;
+  if tg_op = 'INSERT' then
+    insert into public.record_audit(company_id,kind,record_id,operation,new_data,new_deleted,actor)
+      values(new.company_id,new.kind,new.id,'insert',new.data,new.deleted,auth.uid());
+  elsif old.data is distinct from new.data or old.deleted is distinct from new.deleted
+        or old.company_id is distinct from new.company_id or old.kind is distinct from new.kind or old.id is distinct from new.id then
+    insert into public.record_audit(company_id,kind,record_id,operation,old_data,new_data,old_deleted,new_deleted,actor)
+      values(new.company_id,new.kind,new.id,case when new.deleted and not old.deleted then 'delete' else 'update' end,
+             old.data,new.data,old.deleted,new.deleted,auth.uid());
+  end if;
+  return new;
+end $audit$;
+revoke execute on function public.audit_financial_record() from public, anon, authenticated;
+drop trigger if exists records_audit on public.records;
+create trigger records_audit after insert or update or delete on public.records
+  for each row execute function public.audit_financial_record();
+
+-- ===================== إقفال اختياري للفترات (غير مفعّل لأي شركة افتراضياً) =====================
+-- لا يُرحّل أو يعدّل أي رصيد تاريخي. الإقفال يطبق فقط عند قرار صريح من مالك الشركة.
+create table if not exists public.company_periods (
+  company_id uuid primary key references public.companies(id) on delete cascade,
+  closed_through date not null,
+  closed_by uuid,
+  closed_at timestamptz not null default clock_timestamp()
+);
+alter table public.company_periods enable row level security;
+revoke all on public.company_periods from public, anon, authenticated;
+grant select on public.company_periods to authenticated;
+drop policy if exists period_owner_read on public.company_periods;
+create policy period_owner_read on public.company_periods for select to authenticated
+  using (public.is_owner(company_id));
+
+create or replace function public.close_accounting_period(p_company uuid, p_through date) returns date
+language plpgsql security definer set search_path = pg_catalog, public as $period$
+declare previous date;
+begin
+  if not public.is_owner(p_company) then raise exception 'فقط مالك الشركة يستطيع إقفال الفترة'; end if;
+  if p_through is null or p_through > current_date then raise exception 'تاريخ إقفال غير صالح'; end if;
+  -- Serialize closing against financial record writes for this company.
+  perform 1 from public.companies where id=p_company for update;
+  select closed_through into previous from public.company_periods where company_id=p_company;
+  if previous is not null and p_through < previous then raise exception 'لا يمكن فتح فترة مقفلة بهذه العملية'; end if;
+  insert into public.company_periods(company_id,closed_through,closed_by)
+    values(p_company,p_through,auth.uid())
+  on conflict (company_id) do update set closed_through=excluded.closed_through,
+    closed_by=excluded.closed_by, closed_at=clock_timestamp();
+  return p_through;
+end $period$;
+revoke execute on function public.close_accounting_period(uuid,date) from public, anon;
+grant execute on function public.close_accounting_period(uuid,date) to authenticated;
+
+create or replace function public.check_accounting_period(c uuid, k text, d jsonb) returns void
+language plpgsql security definer set search_path = pg_catalog, public as $period$
+declare cutoff date; docdate date;
+begin
+  if k not in ('invoices','vouchers','entries','transfers') then return; end if;
+  perform 1 from public.companies where id=c for share;
+  select closed_through into cutoff from public.company_periods where company_id=c;
+  if cutoff is null then return; end if;
+  if d is null or coalesce(d->>'date','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    raise exception 'تاريخ المستند غير صالح — الفترة المالية مقفلة';
+  end if;
+  docdate := (d->>'date')::date;
+  if docdate <= cutoff then raise exception 'الفترة المالية مقفلة حتى %', cutoff; end if;
+end $period$;
+revoke execute on function public.check_accounting_period(uuid,text,jsonb) from public, anon, authenticated;
+
+create or replace function public.guard_accounting_period() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public as $period$
+begin
+  if tg_op = 'DELETE' then
+    perform public.check_accounting_period(old.company_id,old.kind,old.data);
+    return old;
+  end if;
+  if tg_op = 'UPDATE' then
+    if old.company_id is not distinct from new.company_id and old.kind is not distinct from new.kind
+      and old.id is not distinct from new.id and old.data is not distinct from new.data
+      and old.deleted is not distinct from new.deleted then return new; end if;
+    perform public.check_accounting_period(old.company_id,old.kind,old.data);
+  end if;
+  -- A soft delete is checked against the old document above, rather than its null tombstone.
+  if not new.deleted then perform public.check_accounting_period(new.company_id,new.kind,new.data); end if;
+  return new;
+end $period$;
+revoke execute on function public.guard_accounting_period() from public, anon, authenticated;
+drop trigger if exists records_period_guard on public.records;
+create trigger records_period_guard before insert or update or delete on public.records
+  for each row execute function public.guard_accounting_period();
