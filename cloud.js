@@ -785,20 +785,32 @@ const Cloud = (() => {
 
   /* ---------- الترقيم: كل جهاز بيحجز الرقم الجاي من السيرفر سلفاً — ما بيتكرر رقم بين جهازين ---------- */
   st.res = st.res || {};
+  // Reservations belong to a company, not just a document type.
+  if (st.resCompany !== st.company) { st.res = {}; st.resCompany = st.company; saveSt(); }
   const resBusy = {};
+  function reservationScope() {
+    if (st.resCompany === st.company) return;
+    st.res = {}; st.resCompany = st.company; saveSt();
+  }
   async function reserve(key) {
-    if (!key || !linked() || st.res[key] || resBusy[key] || !navigator.onLine) return;
-    resBusy[key] = 1;
+    reservationScope();
+    const company = st.company, token = company + '/' + key;
+    if (!key || !linked() || st.res[key] || resBusy[token] || !navigator.onLine) return;
+    resBusy[token] = 1;
     try {
-      const n = await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: st.company, p_key: key, p_min: num(db.seq[key]) }) });
-      if (num(n) > 0) { st.res[key] = num(n); saveSt(); }
+      const n = await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: company, p_key: key, p_min: num(db.seq[key]) }) });
+      if (st.company === company && st.resCompany === company && Number.isSafeInteger(num(n)) && num(n) > 0) { st.res[key] = num(n); if (!saveSt()) delete st.res[key]; }
     } catch (e) { /* الدالة لسا ما انعملت بالسيرفر، أو ما في نت — منرجع للترقيم المحلي */ }
-    resBusy[key] = 0;
+    finally { delete resBusy[token]; }
   }
   // الرقم المحجوز (إذا في) — وبعدها منحجز يلي بعده بالخلفية
   function take(key) {
+    reservationScope();
     const n = st.res[key]; if (!n) return 0;
-    delete st.res[key]; saveSt(); setTimeout(() => reserve(key), 300);
+    delete st.res[key];
+    // Do not consume a reservation which could reappear on restart after a failed storage write.
+    if (!saveSt()) return 0;
+    setTimeout(() => reserve(key), 300);
     return n;
   }
   const seqKey = (d, kind) => (kind === 'entries' ? 'entry' : d.type + (d.rep ? '@' + d.rep : ''));
@@ -820,7 +832,11 @@ const Cloud = (() => {
           const sk = seqKey(d, kind);
           try { n = num(await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: st.company, p_key: sk, p_min: num(db.seq[sk]) }) })); } catch (e) { /* */ }
           if (!n) continue;
-          const old = d.no; d.no = n; delete d.nl; db.seq[sk] = Math.max(num(db.seq[sk]), n);
+          // Keep the printed number as a searchable historical alias, without touching amounts.
+          if (!Number.isSafeInteger(n) || n <= 0 || db[kind].some(x => seqKey(x,kind) === sk && x.no === n)) continue;
+          const old = d.no;
+          d.previousNos = [...new Set([...documentNumberHistory(d), old].filter(x => Number.isSafeInteger(x) && x > 0))];
+          d.no = n; delete d.nl; db.seq[sk] = Math.max(num(db.seq[sk]), n);
           fixed.push(`${kind === 'invoices' ? 'فاتورة' : kind === 'vouchers' ? 'سند' : 'قيد'} ${old} ← ${n}`);
         }
       }
