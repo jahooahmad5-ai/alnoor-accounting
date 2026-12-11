@@ -923,6 +923,8 @@ V.invoice = (id, q, view) => {
       // Do not retrofit historical documents silently.
       if (out.returnOf!==orig.returnOf) return toast('ربط التكلفة متاح للمرتجعات الجديدة فقط',1);
     }
+    try { checkFrozenInventoryChange({...db,invoices:db.invoices.filter(x=>x.id!==out.id).concat(out)}); }
+    catch(e) { return toast(e.message,1); }
     // أسعار ناقصة ببطاقة المادة: منعبّيها بعد اجتياز جميع الفحوصات.
     if (inv.type==='sale') lines.forEach(l=>{const it=db.items.find(x=>x.id===l.item);if(it) fillPrices(it,toBase(l.price));});
     if (!orig) {
@@ -1054,7 +1056,7 @@ V.invoice = (id, q, view) => {
     print: () => printDoc(invoiceHtml(orig)),
     wa: () => (isSeller() ? repWaAsk('invoices', orig) : waSendDoc('invoices', orig)),
     receipt: () => window.Receipt && Receipt.open(orig),
-    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id) || db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
+    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id) || db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; const remaining=db.invoices.filter(x=>x.id!==orig.id); try { checkFrozenInventoryChange({...db,invoices:remaining}); } catch(e) { return toast(e.message,1); } db.invoices = remaining; db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
   });
   // ما في طلعة من الفاتورة إلا بالحفظ أو الحذف (أو التراجع عن التعديلات على فاتورة محفوظة)
   leaveGuard = {

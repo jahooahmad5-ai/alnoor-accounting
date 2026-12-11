@@ -390,6 +390,10 @@ function makeFxSettlement(v,sourceId) {
       !['sale','purchase'].includes(d.type) || v.type!==(d.type==='sale'?'receipt':'payment') ||
       v.cur!=='fx' || v.acc===v.cashAcc || !(docRate(d)>0) || !(docRate(v)>0) || !(num(v.amount)>0))
     throw new Error('السند يجب أن يطابق طرف الفاتورة الآجلة وعملتها ونوعها وتاريخها');
+  // Unallocated payments cannot safely be assumed to belong to another invoice.
+  if(db.vouchers.some(x=>x.id!==v.id && x.acc===d.party && x.type===v.type &&
+      num(x.amount)>0 && !voucherInvoiceId(x)))
+    throw new Error('توجد دفعات غير مرتبطة لهذا الحساب؛ راجع توزيعها قبل تسوية الصرف');
   let paid=0,base=0;
   for(const x of db.vouchers) {
     if(x.id===v.id || voucherInvoiceId(x)!==sourceId) continue;
@@ -416,8 +420,39 @@ function ensureFxAccounts() {
     _acc=null;
   }
 }
-function engine() {
-  if (_eng) return _eng;
+// Read-only prospective checks. Do not repair or rewrite historical postings.
+function frozenInventoryIssues(candidate) {
+  const prior=db, cached=_eng, accountsCached=_acc, issues=new Map();
+  try {
+    db=candidate; _eng=null; _acc=null;
+    engine(issues);
+    return issues;
+  } finally { db=prior; _eng=cached; _acc=accountsCached; }
+}
+function checkFrozenInventoryChange(candidate) {
+  if(!db.invoices.some(validCostPosting) && !candidate.invoices.some(validCostPosting)) return;
+  const before=frozenInventoryIssues(db), after=frozenInventoryIssues(candidate);
+  for(const [key,value] of after)
+    if(!before.has(key) || value<before.get(key)-1e-8)
+      throw new Error('التعديل يجعل تكلفة المخزون سالبة بعد ترحيل مثبت؛ استخدم تسوية محاسبية مراجعة');
+}
+function itemAccountingChange(it, patch) {
+  const keys=['openQty','openCost','buyPrice','sellPrice'];
+  if(!keys.some(k=>patch[k]!==undefined && num(patch[k])!==num(it[k]))) return false;
+  const candidate={...db,items:db.items.map(x=>x.id===it.id?{...x,...patch}:x)};
+  checkFrozenInventoryChange(candidate);
+  const snapshot=d=>{
+    const prior=db,cached=_eng,accountsCached=_acc;
+    try {
+      db=d;_eng=null;_acc=null;
+      return engine().moves.filter(m=>m.item===it.id && m.kind==='sale').map(m=>({ref:m.ref,cost:m.cost,est:!!m.est}));
+    } finally {db=prior;_eng=cached;_acc=accountsCached;}
+  };
+  const before=snapshot(db),after=snapshot(candidate);
+  return before.some((m,i)=>m.est && Math.abs(m.cost-(after[i]?.cost??NaN))>1e-8);
+}
+function engine(audit = null) {
+  if (_eng && !audit) return _eng;
   const E = [], stock = {}, moves = [];
   const S = id => stock[id] || (stock[id] = { qty: 0, avg: 0, loc: {} });
   const mvLoc = (s, k, d) => { s.loc[k] = r2((s.loc[k] || 0) + d); };
@@ -499,6 +534,8 @@ function engine() {
           if (inv.type==='saleReturn') s.avg=(Math.max(0,beforeQty)*beforeAvg+mv.cost)/s.qty;
         }
       }
+      if (audit && posting && s.qty>1e-9 && s.avg< -1e-8)
+        audit.set(JSON.stringify([inv.id,l.item,lineIndex]),s.avg);
       if (where !== SHOP) mv.loc = where;
       cost += mv.cost; moves.push(mv);
     }
