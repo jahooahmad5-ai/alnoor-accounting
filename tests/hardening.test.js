@@ -13,11 +13,11 @@ module.exports = [
         const mk=(id,date,qty)=>({id,type:'sale',no:1,date,created:1,pay:'cash',cashAcc:'cash',cur:'base',discount:0,addition:0,lines:[{item:'arch_item',qty,price:20}]});
         db.invoices.push(mk('arch_before',cutoff,2),mk('arch_after','2026-03-02',3));await save();
         const raw=JSON.stringify(db),live=engine(),archive=periodLedgerSnapshot(cutoff);
-        const archived=JSON.stringify(archive);
-        db.items[0].buyPrice=999;_eng=null;
+        const archived=JSON.stringify(archive),originalUnchanged=raw===JSON.stringify(db)&&engine()===live;
+        db.items.find(x=>x.id==='arch_item').buyPrice=999;_eng=null;
         return {liveQty:live.stock.arch_item.qty,archiveQty:archive.stock.arch_item.qty,
           archiveInvoices:archive.counts.invoices,afterExcluded:!archive.entries.some(e=>e.ref==='arch_after'),
-          originalUnchanged:raw===JSON.stringify({...db,items:JSON.parse(raw).items}),archiveStable:archived===JSON.stringify(archive),
+          originalUnchanged,archiveStable:archived===JSON.stringify(archive),
           issues:archive.issues.length,restorable:validBackup(archive)};
       });
       assert.deepStrictEqual(result,{liveQty:5,archiveQty:8,archiveInvoices:1,afterExcluded:true,originalUnchanged:true,archiveStable:true,issues:0,restorable:false});
