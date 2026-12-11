@@ -48,7 +48,7 @@ async function pair(base,fn){
       const d=seed();d.settings.company='ALN004 QA';d.settings.startDate='2026-01-01';
       d.accounts.push({id:'qa_customer',code:'112999',name:'QA customer',type:'asset',parent:'customers',group:false},
         {id:'qa_box',code:'1113',name:'QA representative cash',type:'asset',parent:'cashGroup',group:false,repBox:'محمد'});
-      d.items.push({id:'qa_item',code:'1',name:'QA item',openQty:20,openCost:10,buyPrice:10,sellPrice:30});
+      d.items.push({id:'qa_item',code:'1',name:'QA item',openQty:20,openCost:25,buyPrice:25,sellPrice:30});
       return d;
     });
   }finally{await seedPage.context().close();}
@@ -113,8 +113,24 @@ module.exports=[
       });
       await rep.go('#/invoice/new?type=sale');
       await rep.closeDlg();
+      // Keep fixture inside the actual 20% purchase/sale price guard, and verify
+      // the draft really contains the intended credit transaction before saving.
+      const fields=await rep.evaluate(()=>({
+        party:document.querySelector('[name=party]').value,
+        pay:document.querySelector('[name=pay]').value,
+        payment:Number(document.querySelector('[name=payment]').value),
+        priceAllowed:!priceBad(30,db.items.find(i=>i.id==='qa_item').buyPrice),
+        canSave:canSaveDocument()
+      }));
+      assert.deepEqual(fields,{party:'qa_customer',pay:'credit',payment:10,priceAllowed:true,canSave:true});
       await rep.locator('[data-act=save]').click();
-      await rep.waitForFunction(()=>db.invoices.length===1&&db.vouchers.length===1&&!window.__savingDocument);
+      try {
+        await rep.waitForFunction(()=>db.invoices.length===1&&db.vouchers.length===1&&!window.__savingDocument,null,{timeout:10000});
+      } catch(e) {
+        const diagnostic=await rep.evaluate(()=>({toast:document.getElementById('toast').textContent,
+          invoiceCount:db.invoices.length,voucherCount:db.vouchers.length,saving:!!window.__savingDocument}));
+        throw new Error('Offline UI did not confirm both documents: '+JSON.stringify(diagnostic),{cause:e});
+      }
       const local=await financial(rep);
       assert.equal(local.qty,18);assert.equal(local.debt,50);assert.equal(local.cash,10);
       assert.equal(local.vouchers[0].inv,local.inv[0].id);
