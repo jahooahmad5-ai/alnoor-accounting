@@ -852,3 +852,144 @@ end $fx$;
 revoke execute on function public.guard_fx_settlement() from public,anon,authenticated;
 drop trigger if exists records_fx_settlement on public.records;
 create trigger records_fx_settlement before insert or update or delete on public.records for each row execute function public.guard_fx_settlement();
+
+-- ===================== اختيارية: خصوصية نقطة البيع =====================
+-- Requires upgraded clients; raw financial records are no longer readable by
+-- ordinary sales members. The projection preserves stock quantities, not costs.
+alter table public.company_write_controls add column if not exists private_sales boolean not null default false;
+
+create or replace function public.private_sales_name(c uuid) returns text
+language sql security definer stable set search_path=pg_catalog,public as $privacy$
+  select nullif(btrim(p.name),'')
+  from public.pos_requests p
+  where p.company_id=c and p.user_id=auth.uid() and p.approved
+    and exists(select 1 from public.members m where m.company_id=c and m.user_id=p.user_id)
+    and not exists(select 1 from public.pos_requests q join public.members m on m.company_id=q.company_id and m.user_id=q.user_id
+      where q.company_id=c and q.approved and q.user_id<>p.user_id and btrim(q.name)=btrim(p.name))
+    and not exists(select 1 from public.collectors x where x.company_id=c and x.user_id<>p.user_id and btrim(x.name)=btrim(p.name))
+$privacy$;
+revoke execute on function public.private_sales_name(uuid) from public,anon,authenticated;
+
+create or replace function public.set_sales_privacy(p_company uuid,p_enabled boolean) returns boolean
+language plpgsql security definer set search_path=pg_catalog,public as $privacy$
+begin
+  if not public.is_owner(p_company) or p_enabled is null then raise insufficient_privilege; end if;
+  if p_enabled and exists(
+    select 1 from public.members m join public.companies c on c.id=m.company_id
+    where m.company_id=p_company and m.user_id<>c.owner
+      and not exists(select 1 from public.collectors x where x.company_id=m.company_id and x.user_id=m.user_id)
+      and not exists(select 1 from public.pos_requests p where p.company_id=m.company_id and p.user_id=m.user_id and p.approved and nullif(btrim(p.name),'') is not null
+        and not exists(select 1 from public.pos_requests q join public.members z on z.company_id=q.company_id and z.user_id=q.user_id
+          where q.company_id=m.company_id and q.approved and q.user_id<>m.user_id and btrim(q.name)=btrim(p.name))
+        and not exists(select 1 from public.collectors x where x.company_id=m.company_id and x.user_id<>m.user_id and btrim(x.name)=btrim(p.name)))
+  ) then raise exception 'sales privacy requires unique approved identities for all ordinary representatives'; end if;
+  insert into public.company_write_controls(company_id,private_sales,changed_by)
+    values(p_company,p_enabled,auth.uid())
+  on conflict(company_id) do update set private_sales=excluded.private_sales,changed_by=excluded.changed_by,changed_at=clock_timestamp();
+  return p_enabled;
+end $privacy$;
+revoke execute on function public.set_sales_privacy(uuid,boolean) from public,anon;
+grant execute on function public.set_sales_privacy(uuid,boolean) to authenticated;
+
+create or replace function public.sales_privacy_mode(p_company uuid) returns jsonb
+language plpgsql security definer stable set search_path=pg_catalog,public as $privacy$
+declare active boolean; name text; rev text;
+begin
+  if not (public.is_owner(p_company) or public.is_member(p_company)) then raise insufficient_privilege; end if;
+  active:=not public.is_owner(p_company) and not exists(select 1 from public.collectors where company_id=p_company and user_id=auth.uid())
+    and exists(select 1 from public.company_write_controls where company_id=p_company and private_sales);
+  if not active then return jsonb_build_object('enabled',false); end if;
+  name:=public.private_sales_name(p_company);
+  if name is null then raise exception 'ambiguous or unapproved sales identity'; end if;
+  select coalesce(max(updated_at)::text,'')||':'||count(*)::text into rev from public.records where company_id=p_company;
+  return jsonb_build_object('enabled',true,'name',name,'revision',rev);
+end $privacy$;
+revoke execute on function public.sales_privacy_mode(uuid) from public,anon;
+grant execute on function public.sales_privacy_mode(uuid) to authenticated;
+
+-- Only the expressly approved representative may read their own writable records
+-- directly. The restricted endpoint is the only route to catalog/stock rows.
+create or replace function public.can_read(c uuid,k text,rid text,d jsonb) returns boolean
+language plpgsql security definer stable set search_path=pg_catalog,public as $privacy$
+declare me uuid:=auth.uid(); cn text; ca text[];
+begin
+  if exists(select 1 from public.companies where id=c and owner=me) then return true; end if;
+  if not exists(select 1 from public.members where company_id=c and user_id=me) then return false; end if;
+  select name,accounts into cn,ca from public.collectors where company_id=c and user_id=me;
+  if not found then
+    if not exists(select 1 from public.company_write_controls where company_id=c and private_sales) then return true; end if;
+    cn:=public.private_sales_name(c);
+    if cn is null then return false; end if;
+    return k='seq' or (k in ('invoices','vouchers') and d->>'rep'=cn
+      and not (d ?| array['costPosting','fxSettlement']));
+  end if;
+  if k in ('settings','seq') then return true; end if;
+  if d is null then return k in ('accounts','invoices','vouchers','entries'); end if;
+  if k='accounts' then return rid=any(ca) or d->>'group'='true' or d->>'repBox'=cn; end if;
+  if k='invoices' then return d->>'party'=any(ca); end if;
+  if k='vouchers' then return d->>'acc'=any(ca); end if;
+  if k='entries' then return jsonb_typeof(d->'lines')='array' and exists(select 1 from jsonb_array_elements(d->'lines') l where l->>'acc'=any(ca)); end if;
+  return false;
+end $privacy$;
+
+create or replace function public.pick_json(d jsonb,keys text[]) returns jsonb
+language sql immutable set search_path=pg_catalog as $privacy$
+  select coalesce(jsonb_object_agg(e.key,e.value),'{}'::jsonb) from jsonb_each(coalesce(d,'{}'::jsonb)) e where e.key=any(keys)
+$privacy$;
+revoke execute on function public.pick_json(jsonb,text[]) from public,anon,authenticated;
+
+create or replace function public.sales_private_page(p_company uuid,p_after_kind text default '',p_after_id text default '',p_limit integer default 500)
+returns table(kind text,id text,data jsonb,deleted boolean,updated_at timestamptz)
+language plpgsql security definer stable set search_path=pg_catalog,public as $privacy$
+declare me text; mode jsonb;
+begin
+  mode:=public.sales_privacy_mode(p_company);
+  if mode->>'enabled' is distinct from 'true' then raise insufficient_privilege; end if;
+  me:=mode->>'name';
+  return query
+  with recursive customers(aid) as (
+    select 'customers'::text
+    union
+    select r.id from public.records r join customers c on r.data->>'parent'=c.aid
+      where r.company_id=p_company and r.kind='accounts' and not r.deleted
+  ), rows as (
+    select r.kind,r.id,r.data,r.updated_at from public.records r
+      where r.company_id=p_company and not r.deleted and r.data is not null
+      and (r.kind,r.id)>(coalesce(p_after_kind,''),coalesce(p_after_id,''))
+      and (
+        r.kind in ('settings','seq','items','groups','invoices','transfers')
+        or (r.kind='accounts' and (r.data->>'group'='true' or r.id in(select aid from customers)
+          or r.data->>'repBox'=me or r.id='walkin'))
+        or (r.kind='vouchers' and (r.data->>'rep'=me or exists(select 1 from public.records i
+          where i.company_id=p_company and i.kind='invoices' and not i.deleted and i.data->>'rep'=me
+          and i.id=coalesce(r.data->>'inv',r.data->'fxSettlement'->>'invoiceId'))))
+      )
+      order by r.kind,r.id limit greatest(1,least(coalesce(p_limit,500),500))
+  )
+  select r.kind,r.id,
+    case r.kind
+      when 'settings' then public.pick_json(r.data,array['company','address','phone','currency','currencyName','currency2','currency2Name','rate','showOld','oldFactor','startDate','paperWidth','receiptFooter','receiptHeader','receiptStamp','receiptCp','logo','waAuto','waMode','waAutoDirect','printFast','cars'])
+      when 'seq' then r.data
+      when 'items' then public.pick_json(r.data,array['id','code','name','barcode','barcodes','aliases','unit','group','variants','vcodes','sellPrice','consumerPrice','openQty','minQty','hidden','sellAt'])||jsonb_build_object('id',r.id)
+      when 'groups' then public.pick_json(r.data,array['id','name','code','parent','hidden'])||jsonb_build_object('id',r.id)
+      when 'accounts' then public.pick_json(r.data,array['id','code','name','type','parent','group','sys','phone','address','aliases','repBox','walkin','hidden'])||jsonb_build_object('id',r.id)
+      when 'transfers' then public.pick_json(r.data,array['date','created','from','to','no'])||jsonb_build_object('id',r.id,'lines',coalesce((
+        select jsonb_agg(public.pick_json(x,array['item','qty']) order by n) from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)
+      ),'[]'::jsonb))
+      when 'invoices' then
+        case when r.data->>'rep'=me then public.pick_json(r.data,array['id','type','no','date','created','early','party','pay','cashAcc','cur','rate','discount','addition','addNote','note','rep','nl','previousNos','waReq','waSent','waSkip'])
+          ||jsonb_build_object('id',r.id,'lines',coalesce((select jsonb_agg(public.pick_json(x,array['item','qty','price','cp','vn']) order by n)
+            from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)),'[]'::jsonb))
+        else public.pick_json(r.data,array['type','date','created','early','rep'])
+          ||jsonb_build_object('id',r.id,'no',0,'party','','pay','cash','cashAcc','','cur','base','rate','','discount',0,'addition',0,'stockOnly',true,
+            'lines',coalesce((select jsonb_agg(public.pick_json(x,array['item','qty'])||jsonb_build_object('price',0) order by n)
+              from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)),'[]'::jsonb))
+        end
+      when 'vouchers' then public.pick_json(r.data,array['id','type','no','date','created','acc','cashAcc','amount','cur','rate','note','rep','inv','nl','previousNos','waReq','waSent','waSkip'])
+        ||jsonb_build_object('id',r.id)
+      else '{}'::jsonb
+    end,false,r.updated_at
+  from rows r order by r.kind,r.id;
+end $privacy$;
+revoke execute on function public.sales_private_page(uuid,text,text,integer) from public,anon;
+grant execute on function public.sales_private_page(uuid,text,text,integer) to authenticated;
