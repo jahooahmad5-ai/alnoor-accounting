@@ -592,8 +592,28 @@ function periodLedgerSnapshot(through) {
     }
     const balance=db.accounts.filter(a=>!isGroup(a)).map(a=>({id:a.id,code:a.code,name:a.name,type:a.type,dr:r2(totals[a.id]?.dr||0),cr:r2(totals[a.id]?.cr||0),balance:r2(natural(a,totals[a.id]))}));
     const estimated=E.moves.filter(m=>m.est).map(m=>({item:m.item,ref:m.ref,date:m.date,qty:m.est,unitCost:m.estPrice}));
+    // Diagnostic only: a balanced journal does not prove stock valuation reconciles.
+    // The per-posting tolerance allows accumulated cent rounding; the raw difference is always exported.
+    const inventoryLines=entries.flatMap(e=>e.lines).filter(l=>l.acc==='inventory');
+    const stockItems=new Set(db.items.map(i=>i.id));
+    let stockValue=0;
+    for(const [id,s] of Object.entries(E.stock)) {
+      if(!stockItems.has(id)) issues.push('مادة مفقودة من الدليل: '+id);
+      if(!Number.isFinite(s.qty)||!Number.isFinite(s.avg)) { issues.push('قيمة مخزون غير صالحة: '+id); continue; }
+      if(s.qty < -1e-8) issues.push('كمية مخزون سالبة: '+id);
+      if(s.qty > 1e-8 && s.avg < -1e-8) issues.push('تكلفة مخزون سالبة: '+id);
+      stockValue+=s.qty*s.avg;
+      for(const [loc,qty] of Object.entries(s.loc||{}))
+        if(!Number.isFinite(qty)||qty < -0.005) issues.push('كمية موقع سالبة أو غير صالحة: '+id+' / '+loc);
+    }
+    const ledgerValue=r2((totals.inventory?.dr||0)-(totals.inventory?.cr||0));
+    const difference=r2(ledgerValue-stockValue), roundingTolerance=r2(Math.max(0.01,inventoryLines.length*0.005+0.005));
+    if(!Number.isFinite(stockValue)||!Number.isFinite(ledgerValue)||Math.abs(difference)>roundingTolerance)
+      issues.push('فرق بين حساب المخزون وقيمة المواد: '+difference);
+    const inventoryReview={ledgerValue,stockValue:r2(stockValue),difference,roundingTolerance};
+
     return clone({format:'alnoor-period-ledger-v1',through,createdAt:new Date().toISOString(),appVersion:APP_VERSION,
-      company:db.settings.company,currency:db.settings.currency,accounts:db.accounts,entries,stock:E.stock,moves:E.moves,balance,estimated,issues,
+      company:db.settings.company,currency:db.settings.currency,accounts:db.accounts,entries,stock:E.stock,moves:E.moves,balance,estimated,issues,inventoryReview,
       counts:{invoices:db.invoices.length,vouchers:db.vouchers.length,entries:db.entries.length,transfers:db.transfers.length}});
   } finally {db=current;_eng=cached;_acc=accountsCached;}
 }

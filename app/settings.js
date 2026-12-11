@@ -100,7 +100,7 @@ V.settings = (id, q, view) => {
       try {
         const archive=periodLedgerSnapshot($('#periodThrough',view).value);
         if(archive.issues.length || archive.estimated.length) {
-          if(!confirm('الأرشيف يحتوي '+archive.issues.length+' مشكلة قيود و'+archive.estimated.length+' حركة بتكلفة تقديرية. هذه نسخة للمراجعة وليست إقفالاً نهائياً. تنزيل؟')) return;
+          if(!confirm('الأرشيف يحتوي '+archive.issues.length+' مشكلة تدقيق و'+archive.estimated.length+' حركة بتكلفة تقديرية. هذه نسخة للمراجعة وليست إقفالاً نهائياً. تنزيل؟')) return;
         }
         const blob=new Blob([JSON.stringify(archive,null,2)],{type:'application/json'});
         const a=document.createElement('a'),url=URL.createObjectURL(blob);
