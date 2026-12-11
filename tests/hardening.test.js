@@ -4,6 +4,46 @@ const { page, OWNER, REP } = require('./helpers');
 
 module.exports = [
   {
+    name: 'hardening: restricted sales sync preserves stock quantities and removes financial-only cache',
+    fn: async base=>{
+      const p=await page(base,{cloud:REP,ls:{daftar_rep_name:'محمد'}});
+      await p.evaluate(async()=>{
+        db.items.push({id:'privitem',name:'مادة',sellPrice:100,buyPrice:50,openQty:20,openCost:40});
+        db.entries.push({id:'privjournal',no:1,date:today(),lines:[]});
+        await save();
+        await Cloud.sync(true);
+      });
+      const d=(kind,id,data)=>({kind,id,data:{id,...data},deleted:false,updated_at:'2026-03-01T10:00:00Z'});
+      const rows=[
+        d('accounts','customers',{name:'العملاء',code:'112',type:'asset',group:true,parent:'curAssets'}),
+        d('accounts','pcust',{name:'زبون',code:'112001',type:'asset',parent:'customers'}),
+        d('accounts','pbox',{name:'صندوق محمد',code:'1113',type:'asset',parent:'cashGroup',repBox:'محمد'}),
+        d('items','privitem',{name:'مادة',sellPrice:100,openQty:20}),
+        d('invoices','maskedbuy',{type:'purchase',no:0,date:'2026-03-01',created:1,party:'',cashAcc:'',pay:'cash',cur:'base',stockOnly:true,lines:[{item:'privitem',qty:10,price:0}]}),
+        d('invoices','ownsale',{type:'sale',no:1,date:'2026-03-02',created:2,rep:'محمد',party:'pcust',pay:'credit',cur:'base',lines:[{item:'privitem',qty:2,price:100}]}),
+      ];
+      await p.unroute(/supabase\.co/);
+      await p.route(/supabase\.co/,r=>{
+        const url=r.request().url();
+        if(url.includes('/rpc/sales_privacy_mode'))return r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({enabled:true,name:'محمد',revision:'rev1'})});
+        if(url.includes('/rpc/sales_private_page'))return r.fulfill({status:200,contentType:'application/json',body:JSON.stringify(rows)});
+        return p.cloud.handler(r);
+      });
+      await p.waitForFunction(()=>!Cloud.info().busy);
+      await p.evaluate(()=>Cloud.sync(true));
+      await p.waitForFunction(()=>!Cloud.info().busy&&db.__salesProjection==='c1');
+      const result=await p.evaluate(async()=>{
+        const disk=JSON.parse(await Store.get('daftar-db-v1'));
+        return {qty:engine().stock.privitem.qty,buyCost:db.items[0].buyPrice??null,ownPrice:db.invoices.find(x=>x.id==='ownsale').lines[0].price,
+          maskedPrice:db.invoices.find(x=>x.stockOnly).lines[0].price,journal:db.entries.length,scope:disk.__salesProjection,backupAllowed:validBackup(disk)};
+      });
+      assert.deepStrictEqual(result,{qty:28,buyCost:null,ownPrice:100,maskedPrice:0,journal:0,scope:'c1',backupAllowed:false});
+      assert.deepStrictEqual(p.errors,[]);
+      await p.context().close();
+    },
+  },
+
+  {
     name: 'hardening: new frozen sale costs and linked returns preserve legacy postings and limit quantities',
     fn: async base => {
       const p=await page(base,{cloud:OWNER});
