@@ -246,6 +246,38 @@ select pg_temp.expect('cannot move open invoice into closed period', pg_temp.run
 select pg_temp.expect('cannot reopen period through close RPC', pg_temp.run('boss', pg_temp.c1($$select close_accounting_period('C1','2026-01-01')::text$$)), 'denied');
 
 
+
+-- Optional server price review must not activate automatically or change old prices.
+select pg_temp.expect('price review disabled by default', (select count(*)::text from company_write_controls), '0');
+select pg_temp.expect('rep cannot configure price review', pg_temp.run('rep', pg_temp.c1($$select set_price_review('C1',true)::text$$)), 'denied');
+select pg_temp.expect('owner enables price review explicitly', pg_temp.run('boss', pg_temp.c1($$select set_price_review('C1',true)::text$$)), 'true');
+select pg_temp.expect('rep price within catalog range', pg_temp.repw('invoices:price_good','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","lines":[{"item":"it1","qty":1,"price":950}]}'), 'rows:1');
+select pg_temp.expect('rep price too high enters review', pg_temp.repw('invoices:price_high','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","lines":[{"item":"it1","qty":1,"price":1200}]}'), 'denied');
+select pg_temp.expect('rep low effective price after discount enters review', pg_temp.repw('invoices:price_low','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","discount":200,"lines":[{"item":"it1","qty":1,"price":1000}]}'), 'denied');
+select pg_temp.expect('rep price correctly converted from FX', pg_temp.repw('invoices:price_fx','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","cur":"fx","rate":10,"lines":[{"item":"it1","qty":1,"price":100}]}'), 'rows:1');
+select pg_temp.expect('owner approves exceptional offline price unchanged', pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','price_approved','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","lines":[{"item":"it1","qty":1,"price":1200}]}')$$)), 'rows:1');
+select pg_temp.expect('owner disables price review', pg_temp.run('boss', pg_temp.c1($$select set_price_review('C1',false)::text$$)), 'false');
+
+-- Posted costs are additive; the source sale and return are immutable.
+select pg_temp.expect('owner creates frozen sale',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','frozen_sale','{"type":"sale","date":"2026-03-01","party":"customer","lines":[{"item":"it1","qty":2,"price":1000}],"costPosting":{"version":1,"key":"test","costs":[500]}}')$$)), 'rows:1');
+select pg_temp.expect('rep cannot inject a cost posting',pg_temp.repw('invoices:forged_cost','{"rep":"محمد","date":"2026-03-01","type":"sale","pay":"credit","lines":[{"item":"it1","qty":1,"price":1000}],"costPosting":{"version":1,"key":"test","costs":[0]}}'), 'denied');
+select pg_temp.expect('owner cannot modify posted costs',pg_temp.run('boss', $$update records set data=jsonb_set(data,'{costPosting,costs,0}','1') where id='frozen_sale'$$),'denied');
+select pg_temp.expect('owner may correct metadata of posted sale',pg_temp.run('boss', $$update records set data=data||'{"note":"memo"}' where id='frozen_sale'$$),'rows:1');
+select pg_temp.expect('owner links valid return',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','frozen_return','{"type":"saleReturn","date":"2026-03-02","party":"customer","returnOf":"frozen_sale","lines":[{"item":"it1","qty":1,"price":1000}],"costPosting":{"version":1,"key":"test","costs":[250]}}')$$)),'rows:1');
+select pg_temp.expect('excess linked return blocked',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','frozen_over','{"type":"saleReturn","date":"2026-03-02","party":"customer","returnOf":"frozen_sale","lines":[{"item":"it1","qty":2,"price":1000}],"costPosting":{"version":1,"key":"test","costs":[500]}}')$$)),'denied');
+select pg_temp.expect('owner cannot delete source sale',pg_temp.run('boss',$$delete from records where id='frozen_sale'$$),'denied');
+select pg_temp.expect('record key cannot be changed',pg_temp.run('boss',$$update records set id='changed_key' where id='frozen_sale'$$),'denied');
+
+-- Realized FX: allocate the original carrying amount, independently of cash exchanged.
+select pg_temp.expect('owner creates FX gain and loss accounts',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','accounts','fxGain','{"type":"revenue"}'),('C1','accounts','fxLoss','{"type":"expense"}')$$)),'rows:2');
+select pg_temp.expect('owner creates foreign invoice',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','invoices','fx_invoice','{"type":"sale","date":"2026-03-01","pay":"credit","party":"customer","cur":"fx","rate":10,"lines":[{"qty":1,"price":100}]}')$$)),'rows:1');
+select pg_temp.expect('owner settles FX at original carrying rate',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','vouchers','fx_receipt','{"type":"receipt","date":"2026-03-02","acc":"customer","cashAcc":"box_m","cur":"fx","rate":12,"amount":40,"fxSettlement":{"version":1,"invoiceId":"fx_invoice","amount":40,"rate":12,"sourceRate":10,"appliedBase":400,"acc":"customer","cashAcc":"box_m","type":"receipt","date":"2026-03-02"}}')$$)),'rows:1');
+select pg_temp.expect('false FX carrying amount blocked',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','vouchers','fx_bad','{"type":"receipt","date":"2026-03-02","acc":"customer","cashAcc":"box_m","cur":"fx","rate":12,"amount":60,"fxSettlement":{"version":1,"invoiceId":"fx_invoice","amount":60,"rate":12,"sourceRate":10,"appliedBase":720,"acc":"customer","cashAcc":"box_m","type":"receipt","date":"2026-03-02"}}')$$)),'denied');
+select pg_temp.expect('owner closes remaining FX amount',pg_temp.run('boss',pg_temp.c1($$insert into records(company_id,kind,id,data) values('C1','vouchers','fx_receipt2','{"type":"receipt","date":"2026-03-02","acc":"customer","cashAcc":"box_m","cur":"fx","rate":12,"amount":60,"fxSettlement":{"version":1,"invoiceId":"fx_invoice","amount":60,"rate":12,"sourceRate":10,"appliedBase":600,"acc":"customer","cashAcc":"box_m","type":"receipt","date":"2026-03-02"}}')$$)),'rows:1');
+select pg_temp.expect('owner cannot edit settled source rate',pg_temp.run('boss',$$update records set data=jsonb_set(data,'{rate}','15') where id='fx_invoice'$$),'denied');
+select pg_temp.expect('owner cannot delete settled voucher',pg_temp.run('boss',$$delete from records where id='fx_receipt'$$),'denied');
+
+
 -- Reapplying schema with populated data must preserve every existing business row.
 create or replace function pg_temp.business_snapshot() returns jsonb language sql stable as $snapshot$
 select jsonb_build_object(
@@ -259,7 +291,8 @@ select jsonb_build_object(
   'backups', (select jsonb_agg(to_jsonb(b) order by company_id,day) from public.backups b),
   'rejected', (select jsonb_agg(to_jsonb(r) order by id) from public.rejected_edits r),
   'audit', (select jsonb_agg(to_jsonb(a) order by audit_id) from public.record_audit a),
-  'periods', (select jsonb_agg(to_jsonb(p) order by company_id) from public.company_periods p)
+  'periods', (select jsonb_agg(to_jsonb(p) order by company_id) from public.company_periods p),
+  'write_controls', (select jsonb_agg(to_jsonb(w) order by company_id) from public.company_write_controls w)
 )
 $snapshot$;
 create temp table before_schema_reapply as select pg_temp.business_snapshot() as state;
