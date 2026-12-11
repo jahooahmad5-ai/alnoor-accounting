@@ -904,8 +904,12 @@ V.invoice = (id, q, view) => {
       const link = $('[name=returnOf]',view)?.value || '';
       if (link) out.returnOf=link; else delete out.returnOf;
     }
-    if (orig && validCostPosting(orig) && costPostingKey(orig)!==costPostingKey(out))
+    const fxLinked=orig && db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id);
+    const financiallyLinked=orig && (validCostPosting(orig) || fxLinked || db.invoices.some(d=>d.returnOf===orig.id));
+    if (financiallyLinked && costPostingKey(orig)!==costPostingKey(out))
       return toast('التكلفة مثبتة: لا يمكن تغيير القيم المالية للفاتورة؛ استخدم مستنداً تصحيحياً',1);
+    if (fxLinked && r2(num(val('payment')))!==r2(db.vouchers.filter(v=>v.inv===orig.id).reduce((a,v)=>a+num(v.amount),0)))
+      return toast('هناك تسويات صرف مرتبطة؛ لا يمكن تغيير الدفعة الأصلية',1);
     if (!orig) {
       out.id=uid(); out.created=Date.now();
       if (out.returnOf) {
@@ -1050,7 +1054,7 @@ V.invoice = (id, q, view) => {
     print: () => printDoc(invoiceHtml(orig)),
     wa: () => (isSeller() ? repWaAsk('invoices', orig) : waSendDoc('invoices', orig)),
     receipt: () => window.Receipt && Receipt.open(orig),
-    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
+    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id) || db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
   });
   // ما في طلعة من الفاتورة إلا بالحفظ أو الحذف (أو التراجع عن التعديلات على فاتورة محفوظة)
   leaveGuard = {
