@@ -311,6 +311,57 @@ const locOf = inv => {
   return t >= num(c.since) && (!c.until || t < num(c.until)) ? carKey(inv.rep) : SHOP;
 };
 const locName = k => (k === SHOP ? 'المحل' : k === LOSS ? 'عجز (خسارة)' : String(k || '').startsWith('car:') ? 'سيارة ' + String(k).slice(4) : '؟');
+// Versioned cost snapshots are explicit, not a bulk migration. The old algorithm remains
+// authoritative for every document without a matching, valid snapshot.
+function costPostingKey(inv) {
+  return JSON.stringify([inv.id,inv.type,inv.date,num(inv.created),inv.party||'',inv.pay||'',inv.cashAcc||'',
+    inv.rep||'',inv.cur||'base',num(inv.rate),num(inv.discount),num(inv.addition),!!inv.early,
+    inv.returnOf||'',inv.lines.map(l=>[l.item,num(l.qty),num(l.price)])]);
+}
+function validCostPosting(inv) {
+  const p = inv && inv.costPosting;
+  if (!p || p.version !== 1 || !['sale','saleReturn'].includes(inv.type) || !Array.isArray(inv.lines)) return null;
+  if (p.key !== costPostingKey(inv) || !Array.isArray(p.costs) || p.costs.length !== inv.lines.length) return null;
+  return p.costs.every(c=>typeof c==='number' && Number.isFinite(c) && c>=0) ? p : null;
+}
+// Simulate a proposed document in its proper chronological position without changing stored data.
+function previewInvoiceMoves(inv) {
+  const old = db.invoices, cached = _eng;
+  try {
+    db.invoices = old.filter(x=>x.id!==inv.id).concat(inv); _eng = null;
+    return engine().moves.filter(m=>m.ref===inv.id);
+  } finally { db.invoices=old; _eng=cached; }
+}
+function createSaleCostPosting(inv) {
+  if (inv.type !== 'sale' || !inv.id || inv.lines.some(l=>num(l.qty)<=0)) return null;
+  const moves = previewInvoiceMoves({...inv,costPosting:undefined});
+  // Estimated or unknown cost must never be labelled a confirmed, frozen actual cost.
+  if (moves.length!==inv.lines.length || moves.some(m=>m.est || !Number.isFinite(m.cost) || m.cost<0)) return null;
+  return {version:1,key:costPostingKey(inv),costs:moves.map(m=>m.cost)};
+}
+function createLinkedReturnPosting(inv) {
+  if (inv.type!=='saleReturn' || !inv.returnOf) throw new Error('اختر فاتورة المبيع الأصلية');
+  const source=db.invoices.find(x=>x.id===inv.returnOf && x.type==='sale');
+  if (!source || source.date>inv.date || (source.date===inv.date && num(source.created)>num(inv.created))) throw new Error('فاتورة المبيع الأصلية غير موجودة أو أحدث من المرتجع');
+  if ((source.party||'')!==(inv.party||'')) throw new Error('زبون المرتجع يجب أن يطابق الفاتورة الأصلية');
+  const origin=engine().moves.filter(m=>m.ref===source.id && m.kind==='sale');
+  if (!origin.length || origin.some(m=>m.est || !Number.isFinite(m.cost) || m.cost<0)) throw new Error('كلفة الفاتورة الأصلية غير مؤكدة — تحقّق منها قبل ربط المرتجع');
+  const amounts=new Map(), returned=new Map();
+  for (const m of origin) {
+    const a=amounts.get(m.item)||{qty:0,cost:0};
+    a.qty+=num(m.out); a.cost+=m.cost; amounts.set(m.item,a);
+  }
+  for(const d of db.invoices) {
+    if(d.id===inv.id || d.type!=='saleReturn' || d.returnOf!==source.id) continue;
+    for(const l of d.lines) returned.set(l.item,(returned.get(l.item)||0)+num(l.qty));
+  }
+  const costs=inv.lines.map(l=>{
+    const a=amounts.get(l.item), q=num(l.qty), used=returned.get(l.item)||0;
+    if(!a || !(q>0) || used+q>a.qty+1e-8) throw new Error('كمية المرتجع تتجاوز الكمية الأصلية المتبقية: '+(db.items.find(x=>x.id===l.item)?.name||l.item));
+    returned.set(l.item,used+q); return q*a.cost/a.qty;
+  });
+  return {version:1,key:costPostingKey(inv),costs};
+}
 function engine() {
   if (_eng) return _eng;
   const E = [], stock = {}, moves = [];
@@ -356,8 +407,12 @@ function engine() {
     const L = [];
     const add = (a, dr, cr) => { dr = r2(dr); cr = r2(cr); if (dr < 0) { cr -= dr; dr = 0; } if (cr < 0) { dr -= cr; cr = 0; } if (dr || cr) L.push({ acc: a, dr, cr }); };
     let cost = 0;
+    const posting = validCostPosting(inv);
+    let lineIndex = -1;
     for (const l of inv.lines) {
+      lineIndex++;
       const s = S(l.item), q = num(l.qty), val = q * num(l.price) * f * k;
+      const beforeQty=s.qty, beforeAvg=s.avg;
       const mv = { item: l.item, date: inv.date, kind: inv.type, label, ref: inv.id, party: inv.party, in: 0, out: 0, price: num(l.price) * k, val, cost: 0 };
       if (inv.type === 'sale' && q > 0) {
         // القطع الموجودة بالمستودع بالمتوسط المرجّح، والناقصة (يلي بتنزّل الكمية تحت الصفر) بسعر الشراء
@@ -377,6 +432,15 @@ function engine() {
         const nq = s.qty + q;
         s.avg = (s.qty > 0 && nq > 0) ? (s.qty * s.avg + val) / nq : (q ? val / q : s.avg);
         s.qty = nq; mv.in = q; mv.cost = val; mvLoc(s, SHOP, q);
+      }
+      if (posting) {
+        mv.cost=posting.costs[lineIndex]; delete mv.est; delete mv.estPrice; mv.frozenCost=true;
+        // Reconcile remaining inventory value with the posted movement when stock is positive.
+        // Do not change quantities or any earlier movement.
+        if (s.qty>1e-9) {
+          if (inv.type==='sale' && beforeQty>0) s.avg=(beforeQty*beforeAvg-mv.cost)/s.qty;
+          if (inv.type==='saleReturn') s.avg=(Math.max(0,beforeQty)*beforeAvg+mv.cost)/s.qty;
+        }
       }
       if (where !== SHOP) mv.loc = where;
       cost += mv.cost; moves.push(mv);
