@@ -54,7 +54,12 @@ const Store = (() => {
       if (lsError) throw lsError;
       validate(s);
       // بيانات بـ localStorage = يا أول نقل، يا نسخة أحدث كتبها إصدار قديم: هي يلي منعتمدها
-      if (ls) { await put(KEY, ls); s = ls; try { localStorage.removeItem(KEY); } catch (e) { /* */ } }
+      if (ls) {
+        // Preserve the IndexedDB copy if a legacy/emergency copy differs.
+        if (s != null && s !== ls) await put('bak:storage-conflict-' + Date.now(), JSON.stringify({ at: Date.now(), db: JSON.parse(s) }));
+        await put(KEY, ls); s = ls;
+        try { localStorage.removeItem(KEY); } catch (e) { /* */ }
+      }
       boot = s == null ? null : s; ok = true;
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* */ }
     } catch (e) {
@@ -70,8 +75,9 @@ const Store = (() => {
   // حفظ: بالترتيب، وإذا في كذا حفظ ورا بعض منكتب آخر وحدة بس
   function write(str) {
     if (!ok) {
-      try { localStorage.setItem(KEY, str); lastErr = ''; return Promise.resolve(true); }
-      catch (e) { lastErr = String(e && e.message || e); return Promise.resolve(false); }
+      try { localStorage.setItem(KEY, str); lastErr = ''; chain = Promise.resolve(true); }
+      catch (e) { lastErr = String(e && e.message || e); chain = Promise.resolve(false); }
+      return chain;
     }
     pending = str;
     chain = chain.then(async () => {
@@ -110,7 +116,6 @@ const Store = (() => {
         document.body.appendChild(sc);
       });
     }).catch(() => {
-      const view = document.getElementById('view') || document.body;
       const app = document.querySelector('.app');
       if (app) app.style.display = 'none';
       const box = document.createElement('div');
