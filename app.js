@@ -141,15 +141,56 @@ let _eng = null;
 let lastSaveAt = 0;
 function save() {
   // تبويب تاني صار هو الشغّال: هون ما منكتب شي (حتى ما نمسح شغل التبويب التاني)
-  if (window.__tabInactive) { toast('📑 البرنامج مفتوح في مكان آخر — هذه الشاشة متوقفة', 1); return; }
+  if (window.__tabInactive) { toast('📑 البرنامج مفتوح في مكان آخر — هذه الشاشة متوقفة', 1); return Promise.resolve(false); }
   // الاشتراك خلص: البرنامج للقراءة بس — ما منحفظ شي (والسيرفر كمان بيرفض)
-  if (readOnly()) { if (typeof booted !== 'undefined' && booted) expiredStop(); return; }
+  if (readOnly()) { if (typeof booted !== 'undefined' && booted) expiredStop(); return Promise.resolve(false); }
   lastSaveAt = Date.now();
   _eng = null; _acc = null;
-  try { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(KEY, j); }
-  catch (e) { toast('تعذّر الحفظ: مساحة التخزين ممتلئة', 1); }
+  let written;
+  try {
+    const j = JSON.stringify(db);
+    if (window.Store) written = Store.write(j);
+    else { localStorage.setItem(KEY, j); written = Promise.resolve(true); }
+  } catch (e) { toast('تعذّر الحفظ: مساحة التخزين ممتلئة', 1); written = Promise.resolve(false); }
   $('#coName').textContent = db.settings.company;
   if (window.Cloud) Cloud.track();
+  return Promise.resolve(written).then(ok => ok === true, () => false);
+}
+// Financial documents: do not announce success or discard a draft until local storage confirms.
+function canSaveDocument() {
+  if (window.__savingDocument || window.__tabInactive) return false;
+  if (readOnly()) { expiredStop(); return false; }
+  return true;
+}
+async function saveConfirmed() {
+  if (window.__savingDocument) return false;
+  window.__savingDocument = true;
+  const before = e => { e.preventDefault(); e.returnValue = ''; };
+  window.addEventListener('beforeunload', before);
+  try {
+    if (await save()) return true;
+    // The operation is already in memory. Retry the SAME state, never create a second document.
+    return await new Promise(resolve => {
+      const d = document.createElement('dialog');
+      d.style.cssText = 'max-width:440px;padding:24px;text-align:center';
+      d.innerHTML = '<h3>⚠️ لم يكتمل حفظ العملية</h3><p>البيانات ما زالت في ذاكرة هذا الجهاز. لا تغلق البرنامج ولا تمسح بيانات المتصفح. أعد المحاولة أو نزّل نسخة إنقاذ.</p><div class="acts"><button type="button" class="btn pri" data-retry>إعادة الحفظ</button><button type="button" class="btn" data-export>تنزيل نسخة إنقاذ</button></div><p data-status></p>';
+      document.body.appendChild(d); d.showModal();
+      d.addEventListener('cancel', e => e.preventDefault());
+      const b = d.querySelector('[data-retry]');
+      b.onclick = async () => {
+        b.disabled = true;
+        if (await save()) { d.close(); d.remove(); resolve(true); return; }
+        d.querySelector('[data-status]').textContent = 'لم ينجح الحفظ. احتفظ بنسخة الإنقاذ قبل أي إجراء.';
+        b.disabled = false;
+      };
+      d.querySelector('[data-export]').onclick = () => {
+        const a = document.createElement('a');
+        const url = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], {type:'application/json'}));
+        a.href = url; a.download = 'alnoor-recovery-' + Date.now() + '.json';
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+    });
+  } finally { window.__savingDocument = false; window.removeEventListener('beforeunload', before); }
 }
 const nextNo = k => (db.seq[k] = (db.seq[k] || 0) + 1);
 // رقم مستند جديد: المحجوز من السيرفر (ما بيتكرر بين الأجهزة)، وإذا ما في (بلا نت) رقم محلي معلّم (nl) بيتصلّح إذا تكرر
