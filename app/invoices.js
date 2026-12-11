@@ -14,7 +14,7 @@ V.invoices = (id, q, view) => {
   let tot = 0, totR = 0;
   const rows = list.map(i => {
     const n = invTotals(i).net, rs = invRest(i); tot += n * docRate(i); totR += rs;
-    return `<tr data-act="open" data-id="${esc(i.id)}" data-name="${esc(i.no + ' ' + accName(i.party))}"><td class="n">${esc(i.no)}<small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
+    return `<tr data-act="open" data-id="${esc(i.id)}" data-name="${esc([i.no, documentRef(i), ...documentNumberHistory(i), accName(i.party)].join(' '))}"><td class="n">${esc(i.no)}<small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
       <td>${esc(accName(i.party) || '—')}${waBadge(i)}${i.rep && !isSeller() ? `<br><small class="badge rep">مندوب: ${esc(i.rep)}</small>` : ''}</td><td>${i.pay === 'cash' ? 'نقدي' : 'آجل'}</td><td class="n">${fmt(n)} <small class="muted">${esc(docSym(i))}</small></td>${restCell(rs)}</tr>`;
   }).join('');
   const pq = pf ? '&pay=' + pf : '';
@@ -40,6 +40,7 @@ function invoiceHtml(inv) {
   }).join('');
   const cs = hasCp ? 6 : 5;
   return `<h3 class="ptitle">${INV_TYPES[inv.type]} رقم ${esc(inv.no)}${repTagH(inv)}</h3>
+    ${documentRef(inv) ? `<p class="muted">المرجع الثابت: <span dir="ltr">${esc(documentRef(inv))}</span>${documentNumberHistory(inv).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(inv).join("، "))}` : ""}</p>` : ""}
     <div class="pmeta"><span>التاريخ: ${esc(inv.date)}</span><span>${sideSale ? 'العميل' : 'المورد'}: ${esc(accName(inv.party) || 'نقدي')}</span><span>الدفع: ${inv.pay === 'cash' ? 'نقدي' : 'آجل'}</span><span>العملة: ${esc(docCurName(inv))}${inv.cur === 'fx' ? ` — سعر الصرف: ${fmt(inv.rate)}` : ''}</span></div>
     <table><thead><tr><th>#</th><th>المادة</th><th>الوحدة</th><th>الكمية</th><th>السعر</th>${hasCp ? '<th>سعر المستهلك</th>' : ''}<th>الإجمالي</th></tr></thead><tbody>${rows}</tbody>
     <tfoot><tr><td colspan="${cs}">الإجمالي</td><td>${fmt(t.gross)}</td></tr>${t.disc ? `<tr><td colspan="${cs}">الحسم</td><td>${fmt(t.disc)}${oldOn() ? `<br><small>بالقديم ${oldAmt(t.disc * docRate(inv))}</small>` : ''}</td></tr>` : ''}${t.add ? `<tr><td colspan="${cs}">إضافة${inv.addNote ? ' — ' + esc(inv.addNote) : ''}</td><td>${fmt(t.add)}</td></tr>` : ''}<tr><td colspan="${cs}">الصافي (${esc(sym)})</td><td>${fmt(t.net)}</td></tr>
@@ -160,6 +161,7 @@ V.invoice = (id, q, view) => {
   view.innerHTML = '<div class="pos-lay"><div class="pos-main">' + head(INV_TYPES[inv.type] + (orig ? ` رقم ${esc(orig.no)}${repTagH(orig)}` : ' جديدة' + (isSeller() ? ` — مندوب: ${esc(myRep())}` : '')),
     `${orig ? `<button class="btn wa" data-act="wa">واتساب</button><button class="btn" data-act="receipt">🧾 إيصال</button><button class="btn" data-act="print">🖨 طباعة</button><button class="btn red" data-act="del">حذف</button><a class="btn" href="#/invoices">رجوع</a>` : ''}`) + `
 
+  ${orig && documentRef(orig) ? `<p class="muted" style="overflow-wrap:anywhere">المرجع الثابت: <span dir="ltr">${esc(documentRef(orig))}</span>${documentNumberHistory(orig).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(orig).join("، "))}` : ""}</p>` : ""}
   ${orig && q.saved ? `<div class="saved-ok">✅ الفاتورة رقم ${esc(orig.no)} محفوظة — ${orig.lines.length} مادة، ${fmt(orig.lines.reduce((s, l) => s + num(l.qty), 0))} قطعة</div>` : ''}
   ${negN ? `<div class="draft-note">🛒 أُضيفت ${negN} مادة كميتها بالسالب، كل منها بالكمية الناقصة وبسعر الشراء، وبتاريخ ${esc(inv.date)} (قبل أول عملية بيع لها) ليكون الربح صحيحاً. اختر المورد وطريقة الدفع ثم اضغط حفظ.</div>` : ''}
   <div class="inv-count-d">القطع: <b id="cntPcs">0</b></div>
