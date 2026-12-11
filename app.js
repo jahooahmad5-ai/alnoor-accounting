@@ -529,6 +529,37 @@ function engine() {
   E.sort((a, b) => a.date.localeCompare(b.date));
   return (_eng = { entries: E, stock, moves });
 }
+// A read-only archive of the ledger as calculated at a selected cutoff.
+// It is NOT a restore file or an automatic period close, and never modifies db.
+function periodLedgerSnapshot(through) {
+  if(typeof through!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(through) || !Number.isFinite(Date.parse(through+'T00:00:00Z'))
+      || new Date(through+'T00:00:00Z').toISOString().slice(0,10)!==through
+      || through>today() || through<db.settings.startDate)
+    throw new Error('تاريخ الفترة غير صالح');
+  if(db.__salesProjection || isSeller()) throw new Error('يلزم دفتر المدير الكامل');
+  const current=db, cached=_eng, accountsCached=_acc;
+  try {
+    const historical=clone(current);
+    for(const k of ['invoices','vouchers','entries','transfers']) {
+      if((historical[k]||[]).some(d=>!d.date || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)))
+        throw new Error('يوجد مستند بتاريخ غير صالح في '+k);
+      historical[k]=(historical[k]||[]).filter(d=>d.date<=through);
+    }
+    db=historical;_eng=null;_acc=null;
+    const E=engine(), totals=sums(null,through), known=new Set(db.accounts.map(a=>a.id));
+    const entries=E.entries.filter(e=>e.date<=through);
+    const issues=[];
+    for(const e of entries) {
+      if(e.lines.some(l=>!known.has(l.acc)||!Number.isFinite(l.dr)||!Number.isFinite(l.cr))) issues.push('قيد غير صالح: '+e.id);
+      if(Math.abs(e.lines.reduce((a,l)=>a+l.dr-l.cr,0))>0.005) issues.push('قيد غير متوازن: '+e.id);
+    }
+    const balance=db.accounts.filter(a=>!isGroup(a)).map(a=>({id:a.id,code:a.code,name:a.name,type:a.type,dr:r2(totals[a.id]?.dr||0),cr:r2(totals[a.id]?.cr||0),balance:r2(natural(a,totals[a.id]))}));
+    const estimated=E.moves.filter(m=>m.est).map(m=>({item:m.item,ref:m.ref,date:m.date,qty:m.est,unitCost:m.estPrice}));
+    return clone({format:'alnoor-period-ledger-v1',through,createdAt:new Date().toISOString(),appVersion:APP_VERSION,
+      company:db.settings.company,currency:db.settings.currency,accounts:db.accounts,entries,stock:E.stock,moves:E.moves,balance,estimated,issues,
+      counts:{invoices:db.invoices.length,vouchers:db.vouchers.length,entries:db.entries.length,transfers:db.transfers.length}});
+  } finally {db=current;_eng=cached;_acc=accountsCached;}
+}
 function sums(from, to) {
   const all = !from && !to, E = all ? engine() : null;
   if (all && E.tot) return E.tot;
