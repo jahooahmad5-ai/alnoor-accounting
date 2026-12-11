@@ -4,6 +4,68 @@ const { page, OWNER, REP } = require('./helpers');
 
 module.exports = [
   {
+    name: 'hardening: new frozen sale costs and linked returns preserve legacy postings and limit quantities',
+    fn: async base => {
+      const p=await page(base,{cloud:OWNER});
+      await p.context().setOffline(true);
+      const result=await p.evaluate(async()=>{
+        const line=(qty,price)=>({item:'posting_item',qty,price});
+        const d=(id,type,day,lines,extra={})=>({id,type,no:1,date:day,created:1,party:'posting_customer',pay:'credit',cashAcc:'',cur:'base',rate:'',discount:0,addition:0,lines,...extra});
+        db.accounts.push({id:'posting_customer',name:'زبون',code:'112987',type:'asset',parent:'customers',group:false});
+        db.items.push({id:'posting_item',name:'مادة',sellPrice:20,buyPrice:10,openQty:10,openCost:10});
+        const old=d('posting_old','sale','2026-03-01',[line(1,20)]);
+        db.invoices.push(old);await save();
+        const historical=JSON.stringify(engine().entries.find(e=>e.ref===old.id));
+        const sale=d('posting_sale','sale','2026-03-02',[line(2,20)]);
+        sale.costPosting=createSaleCostPosting(sale);db.invoices.push(sale);
+        const purchase=d('posting_purchase','purchase','2026-03-03',[line(7,30)],{party:'suppliers'});
+        db.invoices.push(purchase);await save();
+        const ret=d('posting_return','saleReturn','2026-03-04',[line(1,20)],{returnOf:sale.id});
+        ret.costPosting=createLinkedReturnPosting(ret);db.invoices.push(ret);await save();
+        let excess=false;
+        try{createLinkedReturnPosting(d('posting_over','saleReturn','2026-03-05',[line(2,20)],{returnOf:sale.id}));}catch(e){excess=true;}
+        const E=engine(),m=id=>E.moves.find(x=>x.ref===id);
+        return {historicalUnchanged:historical===JSON.stringify(E.entries.find(e=>e.ref===old.id)),
+          sale:m(sale.id).cost,returned:m(ret.id).cost,stockQty:E.stock.posting_item.qty,stockAvg:E.stock.posting_item.avg,
+          excess,legacyHasPosting:!!old.costPosting,balanced:E.entries.every(e=>Math.abs(e.lines.reduce((a,l)=>a+l.dr-l.cr,0))<0.001)};
+      });
+      assert.deepStrictEqual({...result,stockAvg:Math.round(result.stockAvg*100)/100},
+        {historicalUnchanged:true,sale:20,returned:10,stockQty:15,stockAvg:19.33,excess:true,legacyHasPosting:false,balanced:true});
+      await p.context().close();
+    },
+  },
+  {
+    name: 'hardening: linked FX receipt and payment recognize gains and losses and clear original carrying value',
+    fn: async base=>{
+      const p=await page(base,{cloud:OWNER});
+      await p.context().setOffline(true);
+      const result=await p.evaluate(async()=>{
+        db.accounts.push({id:'fx_customer',name:'زبون',code:'112986',type:'asset',parent:'customers',group:false},
+          {id:'fx_supplier',name:'مورد',code:'21986',type:'liability',parent:'suppliers',group:false});
+        db.items.push({id:'fx_item',name:'مادة',openQty:20,openCost:10});
+        const d=(id,type,party)=>({id,type,no:1,date:'2026-03-01',created:1,party,pay:'credit',cur:'fx',rate:10,lines:[{item:'fx_item',qty:1,price:100}],discount:0,addition:0});
+        const sale=d('fx_sale','sale','fx_customer'),buy=d('fx_buy','purchase','fx_supplier');
+        db.invoices.push(sale,buy);await save();
+        const before=JSON.stringify(engine().entries);
+        const v=(id,type,acc,amount)=>({id,type,no:1,date:'2026-03-02',created:2,acc,cashAcc:'cash',cur:'fx',rate:12,amount});
+        ensureFxAccounts();
+        const r=v('fx_receipt','receipt',sale.party,40);r.fxSettlement=makeFxSettlement(r,sale.id);db.vouchers.push(r);
+        const r2v=v('fx_receipt2','receipt',sale.party,60);r2v.fxSettlement=makeFxSettlement(r2v,sale.id);db.vouchers.push(r2v);
+        const pay=v('fx_payment','payment',buy.party,100);pay.fxSettlement=makeFxSettlement(pay,buy.id);db.vouchers.push(pay);
+        await save();
+        const E=engine(),s=sums();let excess=false;
+        try{makeFxSettlement(v('fx_over','receipt',sale.party,1),sale.id);}catch(e){excess=true;}
+        return {originalUnchanged:before===JSON.stringify(E.entries.filter(e=>e.src!=='voucher')),
+          customer:partyBal(acc(sale.party)),supplier:partyBal(acc(buy.party)),
+          paid:paidBase(sale),gain:s.fxGain.cr,loss:s.fxLoss.dr,excess,
+          balanced:E.entries.every(e=>Math.abs(e.lines.reduce((a,l)=>a+l.dr-l.cr,0))<0.001)};
+      });
+      assert.deepStrictEqual(result,{originalUnchanged:true,customer:0,supplier:0,paid:1000,gain:200,loss:200,excess:true,balanced:true});
+      await p.context().close();
+    },
+  },
+
+  {
     name: 'hardening: stable reference and original number survive duplicate resolution',
     fn: async base => {
       const p = await page(base, {cloud:OWNER});
