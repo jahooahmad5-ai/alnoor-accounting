@@ -128,7 +128,33 @@ const paidBase = inv => db.vouchers.filter(v => voucherInvoiceId(v) === inv.id).
 const repTagH = i => esc(repTag(i)); // للـ HTML (اسم المندوب جاي من موبايل تاني — ما منثق فيه)
 const typeCls = t => (INV_TYPES[t] ? t : ''); // نوع الفاتورة كـ class: بس من الأنواع المعروفة
 // صندوق خاص لكل مندوب (بينعمل عند المدير لما يفعّل موبايله، وبيوصل للمندوب بالمزامنة)
-const myBox = () => { const n = myRep(); return n ? db.accounts.find(a => a.repBox === n) : null; };
+// Prefer a verified account binding. Legacy boxes are accepted only when unique.
+function selectRepCashBox(accounts, name, userId) {
+  if (!name) return null;
+  const bound = userId ? accounts.filter(a => a.repBox && a.repBoxUserId === userId) : [];
+  if (bound.length) {
+    // Until historical documents and server policies migrate off names, a rename
+    // must not silently create a new box or move financial history.
+    return bound.length === 1 && bound[0].repBox === name ? bound[0] : null;
+  }
+  const matches = accounts.filter(a => a.repBox === name);
+  return matches.length === 1 && !matches[0].repBoxUserId ? matches[0] : null;
+}
+const myBox = () => selectRepCashBox(db.accounts, myRep(), window.Cloud && Cloud.info().userId);
+function bindApprovedRepBoxes(approved) {
+  let changed = false;
+  for (const r of approved) {
+    const name = String(r.name || '').trim(), userId = r.user_id;
+    if (!name || !userId || approved.filter(x => String(x.name || '').trim() === name).length !== 1) continue;
+    if (db.accounts.some(a => a.repBoxUserId === userId)) continue;
+    const matches = db.accounts.filter(a => a.repBox === name);
+    if (matches.length !== 1 || matches[0].repBoxUserId) continue;
+    matches[0].repBoxUserId = userId;
+    changed = true;
+  }
+  if (changed) save();
+  return changed;
+}
 function ensureRepBox(name) {
   name = String(name || '').trim(); const p = acc('cashGroup');
   if (!name || !p || isSeller() || db.accounts.some(a => a.repBox === name)) return false;
@@ -212,8 +238,14 @@ async function posDevsCard(el) {
   const info = Cloud.info(); if (!info.linked || info.member) { el.innerHTML = ''; return; }
   let list; try { list = await Cloud.posList(); } catch (e) { el.innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
   if (!list.length) { el.innerHTML = '<p class="muted">لا يوجد أي جهاز نقطة بيع بعد.</p>'; return; }
-  list.filter(r => r.approved).forEach(r => ensureRepBox(r.name)); // صندوق لكل مندوب مفعّل
   const colls = new Map((await Cloud.collList()).map(c => [c.user_id, c]));
+  const approved = list.filter(r => r.approved).map(r => ({...r, name: colls.get(r.user_id)?.name || r.name}));
+  approved.forEach(r => {
+    const name = String(r.name || '').trim();
+    if (name && approved.filter(x => String(x.name || '').trim() === name).length === 1 &&
+        !db.accounts.some(a => a.repBoxUserId === r.user_id)) ensureRepBox(name);
+  });
+  bindApprovedRepBoxes(approved);
   if (!el.isConnected) return;
   el.innerHTML = '<p><b>📱 أجهزة نقطة البيع</b></p>' + list.map(r => { const c = colls.get(r.user_id); return `<div class="acts" style="align-items:center;margin-bottom:6px"><span>${r.approved ? '🟢' : '⏳'} ${esc(r.name || 'مندوب')}${c ? ` — <small>💰 محصّل ديون (${c.accounts.length} زبون)</small>` : ''}${r.approved ? '' : ' — <small class="muted">بانتظار التفعيل</small>'}</span>
     ${r.approved ? '' : `<button class="btn pri" data-pa="ok" data-u="${r.user_id}">✓ تفعيل</button>`}${c || !r.approved ? `<button class="btn" data-pa="coll" data-u="${r.user_id}">💰 ${c ? 'زبائنه' : 'كمحصّل ديون'}</button>` : ''}${c ? `<button class="btn" data-pa="uncoll" data-u="${r.user_id}">↩️ مندوب عادي</button>` : ''}<button class="btn red" data-pa="no" data-u="${r.user_id}">${r.approved ? '⛔ إيقاف' : '✕ رفض'}</button></div>`; }).join('');
