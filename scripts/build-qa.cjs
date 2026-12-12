@@ -36,12 +36,12 @@ const head = '<head>';
 const boot = '<script>Store.start(';
 if (html.split(head).length !== 2 || html.split(boot).length !== 2) throw new Error('Unexpected HTML bootstrap');
 html = html.replace(head,head+'\n<meta http-equiv="Content-Security-Policy" content="'+policy+'">\n<meta name="robots" content="noindex,nofollow">');
-html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار ALN-005 فقط — بيانات وهمية</div>');
+html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار ALN-009 فقط — بيانات وهمية</div>');
 html = html.replace(boot,'<script>if(location.origin!=='+JSON.stringify(origin)+'||window.DAFTAR_CLOUD?.url!=='+JSON.stringify(api)+'){document.body.textContent="نسخة اختبار: تم إيقاف التشغيل بسبب عنوان غير معتمد";}else Store.start(');
-html=html.replaceAll('?v=7.62','?v=7.62-qa-r3');
+html=html.replaceAll('?v=7.62','?v=7.62-qa-r4');
 let sw=read('sw.js');
 if(sw.split("const CACHE = 'daftar-v208';").length!==2) throw new Error('Unexpected service worker version');
-sw=sw.replace("const CACHE = 'daftar-v208';","const CACHE = 'daftar-qa-aln005-r3';");
+sw=sw.replace("const CACHE = 'daftar-v208';","const CACHE = 'daftar-qa-aln009-r4';");
 fs.mkdirSync(out,{recursive:true});
 if(fs.readdirSync(out).length) throw new Error('QA output directory must be empty; use a clean checkout');
 for (const f of files) {
@@ -51,5 +51,5 @@ for (const f of files) {
 fs.writeFileSync(path.join(out,'index.html'),html);
 fs.writeFileSync(path.join(out,'sw.js'),sw);
 fs.writeFileSync(path.join(out,'_headers'),"/*\n  Content-Security-Policy: "+policy+"\n  X-Robots-Tag: noindex, nofollow\n");
-fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN005-R3',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
+fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN009-R4',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
 console.log('QA static build ready: '+(files.length+2)+' files, target '+worker);
