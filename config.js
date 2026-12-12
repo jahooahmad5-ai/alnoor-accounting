@@ -1,5 +1,2 @@
-// إعدادات الربط مع Supabase (المفتاح العام آمن للنشر — الحماية مضبوطة داخل قاعدة البيانات)
-window.DAFTAR_CLOUD = {
-  url: 'https://celjgwkqdyohlgndzwlz.supabase.co',
-  key: 'sb_publishable_SWWs1onBrM5mtlgCR1TLKg_J5FXQQDn',
-};
+// ALN-005: isolated synthetic QA branch, never merge this configuration into main.
+window.DAFTAR_CLOUD = Object.freeze({"url":"https://uyyrbeyqbasxtctedgvd.supabase.co","key":"sb_publishable_fiIqlAIE77JvvXpovRtXzw_E_j8Mvnl","qaOrigin":"https://alnoor-qa-uyyrbeyq.jahooahmad5.workers.dev"});
