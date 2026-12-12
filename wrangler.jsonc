@@ -1,0 +1,10 @@
+{
+  "name": "alnoor-qa-uyyrbeyq",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist-qa",
+    "html_handling": "none"
+  }
+}
