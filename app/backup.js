@@ -87,11 +87,25 @@ function validBackup(d) {
   if (!d.accounts.length) return false;
   // Validate persisted invoice shape, not today's accounting rules: old prices and
   // optional fields must survive unchanged. Do not repair or renumber records here.
+  // Reject ambiguous identities and dangling invoice references before replacement.
+  const uniqueIds = rows => {
+    const seen = new Set();
+    for (const row of rows) {
+      if (!id(row.id) || seen.has(String(row.id))) return false;
+      seen.add(String(row.id));
+    }
+    return true;
+  };
+  if (![d.accounts, d.items, d.invoices].every(uniqueIds)) return false;
+  const accountIds = new Set(d.accounts.map(a => a.id));
+  const itemIds = new Set(d.items.map(it => it.id));
+  const optionalAccount = v => v == null || v === '' || accountIds.has(v);
   const types = ['sale','purchase','saleReturn','purchaseReturn'];
   return d.invoices.every(inv =>
     id(inv.id) && types.includes(inv.type) && typeof inv.date === 'string' && inv.date.trim() !== '' &&
+    optionalAccount(inv.party) && optionalAccount(inv.cashAcc) &&
     Array.isArray(inv.lines) && inv.lines.length > 0 &&
-    inv.lines.every(line => object(line) && id(line.item) && number(line.qty) && number(line.price))
+    inv.lines.every(line => object(line) && id(line.item) && itemIds.has(line.item) && number(line.qty) && number(line.price))
   );
 }
 async function autoBackupList() {
