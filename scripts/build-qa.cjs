@@ -27,6 +27,8 @@ if (c?.url !== api || c.qaOrigin !== origin || !/^sb_publishable_/.test(c.key ||
 for (const f of files) {
  if (!fs.statSync(path.join(root,f)).isFile()) throw new Error('Missing asset: '+f);
  if (/\.(js|html|json|css)$/.test(f) && read(f).includes('celjgwkqdyohlgndzwlz')) throw new Error('Production API reference: '+f);
+ if (f.endsWith('.js')) new vm.Script(read(f), {filename:f});
+ if (f.endsWith('.json')) JSON.parse(read(f));
 }
 const policy = "connect-src 'self' "+api+"; object-src 'none'; base-uri 'self'; form-action 'self'";
 let html = read('index.html');
