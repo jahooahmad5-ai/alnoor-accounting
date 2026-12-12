@@ -11,6 +11,7 @@ const api = 'https://uyyrbeyqbasxtctedgvd.supabase.co';
 const worker = 'alnoor-qa-uyyrbeyq';
 const files = [
  'app/backup.js','app/car.js','app/home.js','app/hubs.js','app/invoices.js','app/items.js','app/parties.js','app/pos.js','app/reports.js','app/settings.js','app/ui.js','app/vouchers.js','app/whatsapp.js',
+ 'print/index.html','print/sw.js','print/manifest.json','print/icon.svg','print/icon-192.png','print/icon-512.png',
  'app.js','apple-touch-icon.png','calc.js','cloud.js','config.js','favicon.ico','favicon.png',
  'fonts/plex-ar-400.woff2','fonts/plex-ar-500.woff2','fonts/plex-ar-600.woff2','fonts/plex-ar-700.woff2','fonts/plex-la-400.woff2','fonts/plex-la-500.woff2','fonts/plex-la-600.woff2','fonts/plex-la-700.woff2',
  'icon-192.png','icon-512.png','icon-maskable-512.png','import.js','index.html','lib/qrcode.js','lib/xlsx.full.min.js','manifest.json','order.js','printer.js','store.js','styles.css','sw.js','voice.js'
@@ -38,10 +39,25 @@ if (html.split(head).length !== 2 || html.split(boot).length !== 2) throw new Er
 html = html.replace(head,head+'\n<meta http-equiv="Content-Security-Policy" content="'+policy+'">\n<meta name="robots" content="noindex,nofollow">');
 html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار ALN-009 فقط — بيانات وهمية</div>');
 html = html.replace(boot,'<script>if(location.origin!=='+JSON.stringify(origin)+'||window.DAFTAR_CLOUD?.url!=='+JSON.stringify(api)+'){document.body.textContent="نسخة اختبار: تم إيقاف التشغيل بسبب عنوان غير معتمد";}else Store.start(');
-html=html.replaceAll('?v=7.62','?v=7.62-qa-r4');
-let sw=read('sw.js');
-if(sw.split("const CACHE = 'daftar-v208';").length!==2) throw new Error('Unexpected service worker version');
-sw=sw.replace("const CACHE = 'daftar-v208';","const CACHE = 'daftar-qa-aln009-r4';");
+html=html.replaceAll('?v=7.62','?v=7.62-qa-r5');
+
+ // QA hosting redirects index.html to its canonical directory. Never precache that redirect.
+function qaOfflineWorker(source, cacheFrom, cacheTo, paths) {
+ const oldFallback = "return caches.match(req, { ignoreSearch: true }).then(r => r || (req.mode === 'navigate' ? caches.match('index.html') : undefined));";
+ const oldFiles = "'./', 'index.html',";
+ if (source.split(oldFallback).length !== 2 || source.split(oldFiles).length !== 2 || source.split(cacheFrom).length !== 2)
+  throw new Error('Unexpected service worker source');
+ const fallback = "return caches.open(CACHE).then(async c => { const r = await c.match(req, { ignoreSearch: true }); if (r && !r.redirected) return r; const path = new URL(req.url).pathname; if (req.mode === 'navigate' && "+JSON.stringify(paths)+".includes(path)) { const home = await c.match('./'); if (home && !home.redirected) return home; } });";
+ return source.replace(cacheFrom,cacheTo).replace(oldFiles,"'./',").replace(oldFallback,fallback);
+}
+let sw=qaOfflineWorker(read('sw.js'),"const CACHE = 'daftar-v208';","const CACHE = 'daftar-qa-aln009-r5';",['/','/index.html']);
+let printSw=qaOfflineWorker(read('print/sw.js'),"const CACHE = 'quickprint-v4';","const CACHE = 'quickprint-v-qa-aln009-r5';",['/print/','/print/index.html']);
+let printHtml=read('print/index.html');
+for (const match of printHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(match[1], {filename:'print/index.html'});
+printHtml=printHtml.replace('<head>','<head>\n<meta http-equiv="Content-Security-Policy" content="'+policy+'">\n<meta name="robots" content="noindex,nofollow">');
+printHtml=printHtml.replace('<body>','<body>\n<div role="status" style="background:#facc15;color:#111;text-align:center;font-size:12px">نسخة طباعة تجريبية — بيانات وهمية فقط</div>');
+new vm.Script(sw,{filename:'QA sw.js'});
+new vm.Script(printSw,{filename:'QA print/sw.js'});
 fs.mkdirSync(out,{recursive:true});
 if(fs.readdirSync(out).length) throw new Error('QA output directory must be empty; use a clean checkout');
 for (const f of files) {
@@ -50,6 +66,8 @@ for (const f of files) {
 }
 fs.writeFileSync(path.join(out,'index.html'),html);
 fs.writeFileSync(path.join(out,'sw.js'),sw);
+fs.writeFileSync(path.join(out,'print/sw.js'),printSw);
+fs.writeFileSync(path.join(out,'print/index.html'),printHtml);
 fs.writeFileSync(path.join(out,'_headers'),"/*\n  Content-Security-Policy: "+policy+"\n  X-Robots-Tag: noindex, nofollow\n");
-fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN009-R4',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
+fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN009-R5',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
 console.log('QA static build ready: '+(files.length+2)+' files, target '+worker);
