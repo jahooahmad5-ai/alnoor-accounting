@@ -510,6 +510,29 @@ const Cloud = (() => {
     toast(row ? (was ? '💰 غيّر المدير قائمة زبائنك — جارٍ تنزيل القائمة الجديدة' : '💰 أصبح هذا الجهاز مخصصاً لتحصيل الديون — جارٍ تنزيل زبائنك') : '✓ عاد هذا الجهاز نقطة بيع عادية', 0);
     return true;
   }
+  // Resolve the approved representative from the authenticated user ID, not a
+  // stale device label or a QR parameter. Keep existing financial records intact.
+  async function syncRepIdentity() {
+    if (!linked() || st.owner || !st.session?.uid) return false;
+    const company = st.company, uid = st.session.uid;
+    let name;
+    if (st.coll) {
+      name = String(st.coll.name || '').trim();
+    } else {
+      const rows = await http('/rest/v1/pos_requests?select=user_id,name,approved&company_id=eq.' +
+        encodeURIComponent(company) + '&user_id=eq.' + encodeURIComponent(uid) + '&approved=eq.true');
+      if (!Array.isArray(rows)) throw new Error('تعذّر التحقق من هوية المندوب');
+      const own = rows.filter(r => r.user_id === uid && r.approved === true);
+      if (own.length > 1) throw new Error('هوية المندوب غير فريدة');
+      name = own.length ? String(own[0].name || '').trim() : String(st.session?.email || '');
+    }
+    if (st.owner || st.company !== company || st.session?.uid !== uid) throw new Error('تغيّرت جلسة الدخول');
+    if (!name) throw new Error('هوية المندوب غير مؤكدة');
+    const key = 'daftar_rep_name';
+    if (localStorage.getItem(key) === name) return false;
+    localStorage.setItem(key, name);
+    return true;
+  }
   async function sync(manual) {
     if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
     if (configured() && !st.session && st.company && !st.owner && st.posReq && navigator.onLine) await relink(manual);
@@ -546,6 +569,7 @@ const Cloud = (() => {
       if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
       let forcePull = false;
       if (!st.owner) forcePull = await collCheck();
+      const identityChanged = !st.owner && await syncRepIdentity();
       if (st.coll && (forcePull || !st.collFullAt || Date.now() - st.collFullAt > 6e5 || manual)) st.lastPull = null;
       // وإنت جوّا فاتورة أو قيد (أو نافذة مفتوحة) منرفع شغلك بس وما منلمس شي — منكمّل التنزيل لما تطلع
       let changed = false;
@@ -553,7 +577,7 @@ const Cloud = (() => {
       else pullLater = true;
       st.lastSync = Date.now(); lastErr = ''; saveSt();
       if (forcePull) { const d = $('#dlg'); if (d.open) d.close(); route(); } // صار/ما عاد محصّل: شاشة جديدة
-      else if (changed) refreshView();
+      else if (changed || identityChanged) refreshView();
       if (st.owner) { posNotify(); rejFetch(); repSeenFetch(); if (typeof waOutboxBar === 'function') waOutboxBar(); if (!pullLater) cloudBackup(); } // النسخة بعد ما ننزّل كل شي (مش وإنت جوّا فاتورة)
       if (manual) toast('تمت المزامنة ✓');
     } catch (e) {
@@ -798,7 +822,7 @@ const Cloud = (() => {
     Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false });
     db = { ...seed(), accounts: [], items: [], groups: [], invoices: [], vouchers: [], entries: [], seq: {} };
     try {
-      if (!st.owner) await collCheck(); // محصّل ديون؟ منعرف قبل التنزيل
+      if (!st.owner) { await collCheck(); await syncRepIdentity(); } // canonical identity before first pull
       await pull();
       if (!db.accounts.length && st.owner) {
         // An incomplete chart of accounts must not erase already downloaded documents.
