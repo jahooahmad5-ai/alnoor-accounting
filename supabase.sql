@@ -187,12 +187,25 @@ begin
     end if;
   end if;
   if cn is null or d is null or d->>'rep' is distinct from cn then return false; end if;
+  -- Names are still stored on legacy documents. Reject ambiguous identities until
+  -- a separately tested history migration can eliminate name-based ownership.
+  if exists (select 1 from public.pos_requests p join public.members m
+      on m.company_id=p.company_id and m.user_id=p.user_id
+      where p.company_id=c and p.approved and p.user_id<>auth.uid() and btrim(p.name)=cn)
+    or exists (select 1 from public.collectors x where x.company_id=c
+      and x.user_id<>auth.uid() and btrim(x.name)=cn)
+    or exists (select 1 from public.members m join auth.users u on u.id=m.user_id
+      where m.company_id=c and m.user_id<>auth.uid() and u.email=cn
+      and not exists (select 1 from public.pos_requests p where p.company_id=c and p.user_id=m.user_id and p.approved)
+      and not exists (select 1 from public.collectors x where x.company_id=c and x.user_id=m.user_id))
+  then return false; end if;
   if coalesce(d->>'cur', 'base') not in ('base', 'fx') then return false; end if;
   if d->>'cur' = 'fx' and coalesce(public.jnum(d->>'rate'), 0) <= 0 then return false; end if;
   if k = 'vouchers' then
     if d->>'type' is distinct from 'receipt' or coalesce(public.jnum(d->>'amount'), 0) <= 0 then return false; end if;
     if coll and not coalesce(d->>'acc' = any(ca), false) then return false; end if;
-    return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep');
+    return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep'
+      and (nullif(r.data->>'repBoxUserId','') is null or r.data->>'repBoxUserId'=auth.uid()::text));
   end if;
   if k = 'invoices' then
     if coll or d->>'type' is distinct from 'sale' or jsonb_typeof(d->'lines') is distinct from 'array' then return false; end if;
@@ -206,7 +219,8 @@ begin
     extra := case when coalesce(d->>'addition', '') = '' then 0 else public.jnum(d->>'addition') end;
     if disc is null or extra is null or disc < 0 or extra < 0 or disc > g + extra + 0.001 then return false; end if;
     if d->>'pay' = 'cash' then
-      return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep');
+      return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep'
+      and (nullif(r.data->>'repBoxUserId','') is null or r.data->>'repBoxUserId'=auth.uid()::text));
     end if;
     return d->>'pay' = 'credit';
   end if;
@@ -977,7 +991,7 @@ begin
       and (
         r.kind in ('settings','seq','items','groups','invoices','transfers')
         or (r.kind='accounts' and (r.data->>'group'='true' or r.id in(select aid from customers)
-          or r.data->>'repBox'=me or r.id='walkin'))
+          or (r.data->>'repBox'=me and (nullif(r.data->>'repBoxUserId','') is null or r.data->>'repBoxUserId'=auth.uid()::text)) or r.id='walkin'))
         or (r.kind='vouchers' and (r.data->>'rep'=me or exists(select 1 from public.records i
           where i.company_id=p_company and i.kind='invoices' and not i.deleted and i.data->>'rep'=me
           and i.id=coalesce(r.data->>'inv',r.data->'fxSettlement'->>'invoiceId'))))
@@ -990,7 +1004,7 @@ begin
       when 'seq' then r.data
       when 'items' then public.pick_json(r.data,array['id','code','name','barcode','barcodes','aliases','unit','group','variants','vcodes','sellPrice','consumerPrice','openQty','minQty','hidden','sellAt'])||jsonb_build_object('id',r.id)
       when 'groups' then public.pick_json(r.data,array['id','name','code','parent','hidden'])||jsonb_build_object('id',r.id)
-      when 'accounts' then public.pick_json(r.data,array['id','code','name','type','parent','group','sys','phone','address','aliases','repBox','walkin','hidden'])||jsonb_build_object('id',r.id)
+      when 'accounts' then public.pick_json(r.data,array['id','code','name','type','parent','group','sys','phone','address','aliases','repBox','repBoxUserId','walkin','hidden'])||jsonb_build_object('id',r.id)
       when 'transfers' then public.pick_json(r.data,array['date','created','from','to','no'])||jsonb_build_object('id',r.id,'lines',coalesce((
         select jsonb_agg(public.pick_json(x,array['item','qty']) order by n) from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)
       ),'[]'::jsonb))
