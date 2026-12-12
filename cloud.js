@@ -565,11 +565,16 @@ const Cloud = (() => {
         }
       }
       await subCheck();
+      // Validate the signed-in representative before uploading. Existing queued
+      // financial documents must never be silently relabelled.
+      let identityChanged = !st.owner && await syncRepIdentity();
+      if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
       await push();
       if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
       let forcePull = false;
       if (!st.owner) forcePull = await collCheck();
-      const identityChanged = !st.owner && await syncRepIdentity();
+      // Collector status may have changed; recheck only when that happens.
+      if (forcePull && !st.owner) identityChanged = (await syncRepIdentity()) || identityChanged;
       if (st.coll && (forcePull || !st.collFullAt || Date.now() - st.collFullAt > 6e5 || manual)) st.lastPull = null;
       // وإنت جوّا فاتورة أو قيد (أو نافذة مفتوحة) منرفع شغلك بس وما منلمس شي — منكمّل التنزيل لما تطلع
       let changed = false;
@@ -619,9 +624,10 @@ const Cloud = (() => {
     if (!linked()) { b.textContent = '🔄 مزامنة (غير مفعّلة)'; b.className = 'btn sync-btn'; return; }
     b.disabled = busy;
     if (busy) { b.textContent = '⏳ جارٍ المزامنة…'; b.className = 'btn sync-btn'; }
-    else if (n) { b.textContent = `🔄 مزامنة — ${n} تغيير لم يُرفع بعد`; b.className = 'btn pri sync-btn warn'; }
+    else if (!navigator.onLine || lastErr === 'offline') { b.textContent = `📴 بدون إنترنت — مزامنة عند الاتصال${n ? ` (${n} محفوظ)` : ''}`; b.className = 'btn pri sync-btn warn'; }
+    else if (n) { b.textContent = `🔄 مزامنة الآن — ${n} تغيير لم يُرفع بعد`; b.className = 'btn pri sync-btn warn'; }
     else if (lastErr && lastErr !== 'offline') { b.textContent = '⚠️ فشلت آخر مزامنة — اضغط لإعادة المحاولة'; b.className = 'btn pri sync-btn bad'; }
-    else { b.textContent = `☁️ متزامن${st.lastSync ? ' — ' + ago(st.lastSync) : ''}`; b.className = 'btn sync-btn ok'; }
+    else { b.textContent = `🔄 مزامنة الآن${st.lastSync ? ' — آخر مزامنة ' + ago(st.lastSync) : ''}`; b.className = 'btn sync-btn ok'; }
   }
   /* ---------- تنبيه: شغل ما ارتفع من أكتر من ساعة ----------
      إذا ضاع الموبايل وهو بلا نت، يلي ما ارتفع بيضيع — منبيّنه بوضوح حتى ينشغّل النت */
