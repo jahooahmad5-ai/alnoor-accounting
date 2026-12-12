@@ -6,5 +6,8 @@
   "assets": {
     "directory": "./dist-qa",
     "html_handling": "auto-trailing-slash"
+  },
+  "build": {
+    "command": "node scripts/build-qa.cjs"
   }
 }
