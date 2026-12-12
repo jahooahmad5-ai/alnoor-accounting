@@ -205,7 +205,14 @@ begin
     if d->>'type' is distinct from 'receipt' or coalesce(public.jnum(d->>'amount'), 0) <= 0 then return false; end if;
     if coll and not coalesce(d->>'acc' = any(ca), false) then return false; end if;
     return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep'
-      and (nullif(r.data->>'repBoxUserId','') is null or r.data->>'repBoxUserId'=auth.uid()::text));
+      and (
+        (r.data->>'repBoxUserId'=auth.uid()::text and not exists (
+          select 1 from public.records b where b.company_id=c and b.kind='accounts' and not b.deleted
+            and b.id<>r.id and b.data->>'repBoxUserId'=auth.uid()::text))
+        or (nullif(r.data->>'repBoxUserId','') is null and not exists (
+          select 1 from public.records b where b.company_id=c and b.kind='accounts' and not b.deleted
+            and b.id<>r.id and (b.data->>'repBoxUserId'=auth.uid()::text or b.data->>'repBox'=cn)))
+      ));
   end if;
   if k = 'invoices' then
     if coll or d->>'type' is distinct from 'sale' or jsonb_typeof(d->'lines') is distinct from 'array' then return false; end if;
@@ -220,7 +227,14 @@ begin
     if disc is null or extra is null or disc < 0 or extra < 0 or disc > g + extra + 0.001 then return false; end if;
     if d->>'pay' = 'cash' then
       return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep'
-      and (nullif(r.data->>'repBoxUserId','') is null or r.data->>'repBoxUserId'=auth.uid()::text));
+      and (
+        (r.data->>'repBoxUserId'=auth.uid()::text and not exists (
+          select 1 from public.records b where b.company_id=c and b.kind='accounts' and not b.deleted
+            and b.id<>r.id and b.data->>'repBoxUserId'=auth.uid()::text))
+        or (nullif(r.data->>'repBoxUserId','') is null and not exists (
+          select 1 from public.records b where b.company_id=c and b.kind='accounts' and not b.deleted
+            and b.id<>r.id and (b.data->>'repBoxUserId'=auth.uid()::text or b.data->>'repBox'=cn)))
+      ));
     end if;
     return d->>'pay' = 'credit';
   end if;
