@@ -15,16 +15,13 @@ const Cloud = (() => {
   const saveSt = () => { try { localStorage.setItem(SKEY, JSON.stringify(st)); return true; } catch (e) { return false; } };
   const cfg = () => {
     const c = window.DAFTAR_CLOUD || {};
-    // QA builds fail closed: do not use a stored URL or key for another project.
-    if (c.qaOrigin) {
-      const qaURL = 'https://uyyrbeyqbasxtctedgvd.supabase.co';
-      if (location.origin !== c.qaOrigin || c.url !== qaURL ||
-          !/^sb_publishable_/.test(c.key || '') ||
-          (st.url && st.url.trim().replace(/\/+$/, '') !== qaURL))
-        return { url: '', key: '' };
-      return { url: qaURL, key: c.key };
-    }
-    return { url: (st.url || c.url || '').trim().replace(/\/+$/, ''), key: (st.key || c.key || '').trim() };
+    const qaURL = 'https://uyyrbeyqbasxtctedgvd.supabase.co';
+    const qaOrigin = 'https://alnoor-qa-uyyrbeyq.jahooahmad5.workers.dev';
+    if (location.origin !== qaOrigin || c.qaOrigin !== qaOrigin || c.url !== qaURL ||
+        !/^sb_publishable_/.test(c.key || '') ||
+        (st.url && st.url.trim().replace(/\/+$/, '') !== qaURL))
+      return {url:'',key:''};
+    return {url:qaURL,key:c.key};
   };
   const configured = () => !!(cfg().url && cfg().key);
   const linked = () => configured() && !!st.session && !!st.company;
