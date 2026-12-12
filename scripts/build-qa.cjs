@@ -51,5 +51,5 @@ for (const f of files) {
 fs.writeFileSync(path.join(out,'index.html'),html);
 fs.writeFileSync(path.join(out,'sw.js'),sw);
 fs.writeFileSync(path.join(out,'_headers'),"/*\n  Content-Security-Policy: "+policy+"\n  X-Robots-Tag: noindex, nofollow\n");
-fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN005-R3',qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
+fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN005-R3',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
 console.log('QA static build ready: '+(files.length+2)+' files, target '+worker);
