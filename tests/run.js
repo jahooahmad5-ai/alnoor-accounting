@@ -19,7 +19,9 @@ const { serve, close } = require('./helpers');
         await Promise.race([t.fn(url), new Promise((_, j) => setTimeout(() => j(new Error('timeout 60s')), 60000))]);
         pass++; console.log(`  ✓ ${t.name} (${Date.now() - s}ms)`);
       } catch (e) {
-        fail++; console.log(`  ✗ ${t.name}\n      ${String(e && e.stack || e).split('\n').slice(0, 4).join('\n      ')}`);
+        fail++; console.log(`  ✗ ${t.name}\n      ${String(e && e.stack || e).split('\n').slice(0, 14).join('\n      ')}`);
+        if (e && Object.prototype.hasOwnProperty.call(e, 'actual')) console.log('      actual:', require('util').inspect(e.actual, {depth:4, maxArrayLength:20}));
+        if (e && Object.prototype.hasOwnProperty.call(e, 'expected')) console.log('      expected:', require('util').inspect(e.expected, {depth:4, maxArrayLength:20}));
       }
     }
   }

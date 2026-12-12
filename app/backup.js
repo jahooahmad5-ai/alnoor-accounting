@@ -16,7 +16,13 @@ const loadXlsx = () => window.XLSX ? Promise.resolve() : new Promise((ok, bad) =
 // النسخة الكاملة كـ .txt (منها بترجّع كل شي) + جداول CSV بتنفتح بالإكسل وGoogle Sheets
 const toCsv = rows => {
   if (!rows.length) return '\ufeff';
-  const cols = Object.keys(rows[0]), q = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  // Protect spreadsheets from executing customer/item text as a formula.
+  // Keep actual numeric amounts numeric (including negative balances).
+  const cols = Object.keys(rows[0]), q = v => {
+    let t = String(v ?? '');
+    if (typeof v === 'string' && (/^[\s\uFEFF]*[=+\-@＝＋－＠]/u.test(t) || /^[\t\r\n]/.test(t))) t = "'" + t;
+    return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
   return '\ufeff' + [cols.map(q).join(','), ...rows.map(r => cols.map(c => q(r[c])).join(','))].join('\r\n');
 };
 function backupData() {
@@ -24,18 +30,21 @@ function backupData() {
   const partyRows = list => list.map(a => ({ 'الرمز': a.code, 'الاسم': a.name, 'الهاتف': a.phone || '', 'العنوان': a.address || '', 'الرصيد': bal(a) }));
   const items = [...db.items].sort(byCode).map(it => ({ 'الرمز': it.code || '', 'اسم المادة': it.name, 'الباركود': it.barcode || '', 'الوحدة': it.unit || '', 'المجموعة': it.group || '', 'سعر الشراء': num(it.buyPrice), 'سعر المبيع': num(it.sellPrice), 'سعر المستهلك': num(it.consumerPrice), 'الكمية الحالية': r2(st[it.id]?.qty || 0) }));
   const invs = [...db.invoices].sort((a, b) => (a.date < b.date ? 1 : -1)).map(i => ({ 'النوع': INV_TYPES[i.type] || i.type, 'الرقم': i.no, 'التاريخ': i.date, 'الطرف': i.party ? accName(i.party) : '', 'الدفع': i.pay === 'cash' ? 'نقدي' : 'آجل', 'الصافي': invTotals(i).net, 'عدد المواد': i.lines.length, 'ملاحظة': i.note || '' }));
-  const lines = []; db.invoices.forEach(i => i.lines.forEach(l => lines.push({ 'التاريخ': i.date, 'النوع': INV_TYPES[i.type] || i.type, 'رقم الفاتورة': i.no, 'الطرف': i.party ? accName(i.party) : '', 'المادة': lineName(l, db.items.find(x => x.id === l.item)), 'الكمية': num(l.qty), 'السعر': num(l.price), 'المجموع': r2(num(l.qty) * num(l.price)) })));
+  // Preserve first-match semantics even in imported data with duplicate item IDs.
+  const itemIndex=new Map();
+  for(const item of db.items) if(!itemIndex.has(item.id)) itemIndex.set(item.id,item);
+  const lines = []; db.invoices.forEach(i => i.lines.forEach(l => lines.push({ 'التاريخ': i.date, 'النوع': INV_TYPES[i.type] || i.type, 'رقم الفاتورة': i.no, 'الطرف': i.party ? accName(i.party) : '', 'المادة': lineName(l, itemIndex.get(l.item)), 'الكمية': num(l.qty), 'السعر': num(l.price), 'المجموع': r2(num(l.qty) * num(l.price)) })));
   return { 'الزبائن': partyRows(customers()), 'الموردين': partyRows(suppliers()), 'المواد': items, 'الفواتير': invs, 'تفاصيل الفواتير': lines };
 }
 // مسح كل بيانات الشركة من هالموبايل (المندوب الموقوف، أو «خروج ومسح»)
 // keepPos: موبايل نقطة بيع منخلّيه نقطة بيع (بيقدر يبعت طلب تفعيل من جديد) بس بلا بيانات
 async function wipeLocalData(keepPos) {
-  db = seed(); _eng = null; _acc = null;
-  try {
-    const j = JSON.stringify(db);
-    if (window.Store) { Store.write(j); await Store.flush(); for (const k of await Store.keys('bak:')) await Store.del(k); }
-    else localStorage.setItem(KEY, j);
-  } catch (e) { /* */ }
+  const empty = seed(), j = JSON.stringify(empty);
+  if (window.Store) {
+    if (!(await Store.write(j))) throw new Error('تعذّر حفظ حالة الجهاز — لم تُحذف النسخ الاحتياطية');
+  } else localStorage.setItem(KEY, j);
+  db = empty; _eng = null; _acc = null;
+  if (window.Store) { for (const k of await Store.keys('bak:')) await Store.del(k); }
   try {
     Object.keys(localStorage).filter(k => /^daftar_draft|^daftar_last_backup$|^daftar_pos_reps$/.test(k) || (!keepPos && /^daftar_(pos_device|rep_name)$/.test(k))).forEach(k => localStorage.removeItem(k));
   } catch (e) { /* */ }
@@ -56,8 +65,34 @@ async function autoBackup(force) {
 }
 // نسخة «قبل آخر رجوع»: قبل أي شي بيستبدل كل البيانات (رجوع لنسخة، استعادة ملف، بيانات تجريبية، مسح الكل)
 async function snapshotPre() {
-  if (!(window.Store && Store.info().idb)) return;
-  try { await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db })); } catch (e) { /* */ }
+  if (!(window.Store && Store.info().idb)) {
+    toast('لا يمكن ضمان نسخة احتياطية قبل الاستبدال — نزّل نسخة من بياناتك أولاً', 1);
+    return false;
+  }
+  try {
+    await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
+    return true;
+  } catch (e) { toast('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات', 1); return false; }
+}
+function validBackup(d) {
+  // A full restore is destructive. Never fill missing collections with empty seed data.
+  const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
+  const id = v => (typeof v === 'string' && v.trim().length > 0) || (typeof v === 'number' && Number.isSafeInteger(v));
+  const number = v => (typeof v === 'number' || typeof v === 'string' && v.trim() !== '') && Number.isFinite(Number(v));
+  const kinds = ['accounts','items','groups','invoices','vouchers','entries','transfers'];
+  if (!object(d) || d.__salesProjection || d.format === 'alnoor-period-ledger-v1') return false;
+  if (!['settings','seq'].every(k => own(d,k) && object(d[k]))) return false;
+  if (!kinds.every(k => own(d,k) && Array.isArray(d[k]) && d[k].every(object))) return false;
+  if (!d.accounts.length) return false;
+  // Validate persisted invoice shape, not today's accounting rules: old prices and
+  // optional fields must survive unchanged. Do not repair or renumber records here.
+  const types = ['sale','purchase','saleReturn','purchaseReturn'];
+  return d.invoices.every(inv =>
+    id(inv.id) && types.includes(inv.type) && typeof inv.date === 'string' && inv.date.trim() !== '' &&
+    Array.isArray(inv.lines) && inv.lines.length > 0 &&
+    inv.lines.every(line => object(line) && id(line.item) && number(line.qty) && number(line.price))
+  );
 }
 async function autoBackupList() {
   if (!bkOk()) return [];
@@ -93,9 +128,13 @@ async function autoBackupCard(el) {
     if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
     b.disabled = true;
     try {
-      if (it.k !== 'bak:pre') await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
+      if (!canSaveDocument()) { b.disabled = false; return; }
       const d = JSON.parse(it.raw).db, sd = seed();
-      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+      if (!validBackup(d)) throw new Error('النسخة تالفة');
+      // Keep the current database, even when returning to the last restore point.
+      if (!(await snapshotPre())) { b.disabled = false; return; }
+      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
+      if (!(await saveConfirmed())) { b.disabled = false; return; }
       toast('✓ رجعت البيانات ل' + label); go('#/');
     } catch (err) { toast('تعذّر الاسترجاع: ' + (err && err.message || err), 1); b.disabled = false; }
   };
@@ -140,10 +179,11 @@ async function cloudBackupCard(el) {
       const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
       return;
     }
-    if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return toast('النسخة تالفة', 1);
+    if (!validBackup(d)) return toast('النسخة تالفة', 1);
     if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها من «قبل آخر استرجاع»)\n\nمتابعة؟`)) return;
-    await snapshotPre();
-    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+    if (!canSaveDocument() || !(await snapshotPre())) return;
+    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
+    if (!(await saveConfirmed())) return;
     toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };
 }

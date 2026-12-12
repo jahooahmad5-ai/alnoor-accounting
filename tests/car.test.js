@@ -172,16 +172,25 @@ module.exports = [
       assert.deepStrictEqual(await loc(p, 'it1'), { shop: 100, qty: 100 }, 'بلا سيارات: كل البضاعة بالمحل');
       await p.go('#/report/stock'); assert.doesNotMatch(await p.text(), /المحل/, 'بلا سيارات ما في أعمدة زيادة');
       await p.evaluate(() => { db.settings.cars = { 'محمد': { since: 1 } }; db.transfers.push({ id: 't9', no: 1, date: '2026-12-01', created: 2, from: 'shop', to: 'car:محمد', lines: [{ item: 'it1', qty: 4 }] }); save(); });
-      await p.waitForTimeout(2000); await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(500);
+      // Wait for the real sync state, not an arbitrary sleep or a manual call skipped while busy.
+      await p.waitForFunction(()=>!Cloud.info().busy);
+      await p.evaluate(()=>Cloud.sync(true));
+      await p.waitForFunction(()=>!Cloud.info().busy && Cloud.info().pending===0,null,{timeout:15000});
       assert.ok(p.cloud.pushed.some(r => r.kind === 'transfers' && r.id === 't9'), 'النقل لازم يرتفع');
-      const q = await page(base, { cloud: REP, ls: { daftar_rep_name: 'محمد' } });
-      await q.unroute(/supabase\.co/);
-      const now = new Date().toISOString();
-      const recs = [{ kind: 'transfers', id: 't9', deleted: false, updated_at: now, data: { id: 't9', no: 1, date: '2026-12-01', created: 2, from: 'shop', to: 'car:محمد', lines: [{ item: 'it1', qty: 4 }] } },
-        { kind: 'items', id: 'it1', deleted: false, updated_at: now, data: ITEMS[0] }, { kind: 'settings', id: 'main', deleted: false, updated_at: now, data: { cars: { 'محمد': { since: 1 } } } }];
-      await q.route(/supabase\.co/, r => (r.request().url().includes('/rest/v1/records') && r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(recs) }) : q.cloud.handler(r)));
-      await q.evaluate(() => Cloud.sync(true)); await q.waitForTimeout(500);
-      assert.strictEqual(await q.evaluate(() => engine().stock.it1.loc['car:محمد']), 4);
+      // Replay the actual manager upload, not a separately fabricated transfer.
+      const last=new Map();
+      for(const row of p.cloud.pushed) last.set(row.kind+'/'+row.id,row);
+      const recs=[...last.values()].map(({kind,id,data,deleted})=>({kind,id,data,deleted:!!deleted}));
+      assert.ok(recs.some(r=>r.kind==='items' && r.id==='it1' && !r.deleted),'uploaded item required');
+      assert.ok(recs.some(r=>r.kind==='settings' && r.id==='main' && r.data?.cars?.['محمد']),'uploaded car settings required');
+      // Install mock server contents before first navigation so automatic sync cannot race route replacement.
+      const q=await page(base,{cloud:REP,ls:{daftar_rep_name:'محمد'},cloudOpts:{records:recs}});
+      await q.waitForFunction(()=>!Cloud.info().busy);
+      await q.evaluate(()=>Cloud.sync(true));
+      await q.waitForFunction(()=>!Cloud.info().busy && db.transfers.some(t=>t.id==='t9') && !!engine().stock.it1,null,{timeout:15000});
+      assert.strictEqual(await q.evaluate(()=>engine().stock.it1.loc['car:محمد']),4);
+      assert.strictEqual(await q.evaluate(()=>engine().stock.it1.loc.shop),96);
+      assert.strictEqual(await q.evaluate(()=>engine().stock.it1.qty),100);
       assert.deepStrictEqual(p.errors, []); assert.deepStrictEqual(q.errors, []);
     },
   },

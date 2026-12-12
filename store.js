@@ -35,34 +35,70 @@ const Store = (() => {
   });
   const timeout = (p, ms) => Promise.race([p, new Promise((_, j) => setTimeout(() => j(new Error('timeout')), ms))]);
 
+  // Fail closed on unreadable or corrupt existing data. Never overwrite it with a seed.
+  function validate(raw) {
+    if (raw == null) return;
+    const d = JSON.parse(raw);
+    if (!d || !Array.isArray(d.accounts)) throw new Error('invalid accounting database');
+    for (const k of ['items','groups','invoices','vouchers','entries','transfers']) {
+      if (d[k] !== undefined && !Array.isArray(d[k])) throw new Error('invalid ' + k);
+    }
+  }
   async function init() {
-    let ls = null; try { ls = localStorage.getItem(KEY); } catch (e) { /* */ }
+    let ls = null, lsError = null; try { ls = localStorage.getItem(KEY); } catch (e) { lsError = e; }
+    validate(ls);
     try {
       if (!window.indexedDB) throw new Error('no idb');
       idb = await timeout(open(), 4000);
       let s = await get(KEY);
+      if (lsError) throw lsError;
+      validate(s);
       // بيانات بـ localStorage = يا أول نقل، يا نسخة أحدث كتبها إصدار قديم: هي يلي منعتمدها
-      if (ls) { await put(KEY, ls); s = ls; try { localStorage.removeItem(KEY); } catch (e) { /* */ } }
+      if (ls) {
+        // Preserve the IndexedDB copy if a legacy/emergency copy differs.
+        if (s != null && s !== ls) await put('bak:storage-conflict-' + Date.now(), JSON.stringify({ at: Date.now(), db: JSON.parse(s) }));
+        await put(KEY, ls); s = ls;
+        try { localStorage.removeItem(KEY); } catch (e) { /* */ }
+      }
       boot = s == null ? null : s; ok = true;
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* */ }
-    } catch (e) { ok = false; boot = ls; lastErr = String(e && e.message || e); }
+    } catch (e) {
+      ok = false; lastErr = String(e && e.message || e);
+      // An unavailable IndexedDB may contain the only current copy.
+      // Do not start a blank database or prefer an unverified fallback.
+      if (window.indexedDB || lsError) throw e;
+      boot = ls;
+    }
   }
   // البيانات وقت فتح البرنامج (نص JSON)
   function read() { const b = boot; boot = null; return b; }
   // حفظ: بالترتيب، وإذا في كذا حفظ ورا بعض منكتب آخر وحدة بس
   function write(str) {
-    if (!ok) { localStorage.setItem(KEY, str); return; } // نفس السلوك القديم (بيرمي خطأ إذا امتلت المساحة)
+    if (!ok) {
+      try { localStorage.setItem(KEY, str); lastErr = ''; chain = Promise.resolve(true); }
+      catch (e) { lastErr = String(e && e.message || e); chain = Promise.resolve(false); }
+      return chain;
+    }
     pending = str;
     chain = chain.then(async () => {
-      if (pending == null) return;
+      if (pending == null) return !lastErr;
       const v = pending; pending = null;
-      try { await put(KEY, v); lastErr = ''; }
+      try {
+        await put(KEY, v);
+        // A stale emergency copy must not replace the newer IndexedDB data on restart.
+        try { localStorage.removeItem(KEY); } catch (e) { /* storage disabled */ }
+        lastErr = ''; return true;
+      }
       catch (e) {
         lastErr = String(e && e.message || e);
-        try { localStorage.setItem(KEY, v); } // احتياط: ما منضيّع الحفظ
-        catch (e2) { if (window.toast) toast('تعذّر الحفظ: مساحة التخزين ممتلئة', 1); }
+        try { localStorage.setItem(KEY, v); lastErr = ''; return true; }
+        catch (e2) {
+          if (window.toast) toast('تعذّر الحفظ: مساحة التخزين ممتلئة', 1);
+          return false;
+        }
       }
     });
+    return chain;
   }
   const flush = () => chain;
   async function usage() {
@@ -79,6 +115,16 @@ const Store = (() => {
         sc.onload = one; sc.onerror = one;
         document.body.appendChild(sc);
       });
+    }).catch(() => {
+      const app = document.querySelector('.app');
+      if (app) app.style.display = 'none';
+      const box = document.createElement('div');
+      box.style.cssText = 'max-width:520px;margin:40px auto;padding:24px;text-align:center';
+      box.textContent = '⚠️ تعذّر قراءة بيانات المحاسبة. أُوقف البرنامج لحماية بياناتك. لا تمسح بيانات المتصفح. أعد فتح التطبيق أو تواصل مع المدير.';
+      const retry = document.createElement('button');
+      retry.textContent = 'إعادة المحاولة'; retry.onclick = () => location.reload();
+      box.appendChild(document.createElement('br')); box.appendChild(retry);
+      document.body.appendChild(box);
     });
   }
   // مفاتيح إضافية (للنسخ الاحتياطية الأوتوماتيكية) — بس إذا IndexedDB شغّال

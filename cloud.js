@@ -12,11 +12,13 @@ const Cloud = (() => {
   st.dirty = st.dirty || {};
   let snap = null, busy = false, lastErr = '', debounce = null;
 
-  const saveSt = () => { try { localStorage.setItem(SKEY, JSON.stringify(st)); } catch (e) { /* */ } };
+  const saveSt = () => { try { localStorage.setItem(SKEY, JSON.stringify(st)); return true; } catch (e) { return false; } };
   const cfg = () => { const c = window.DAFTAR_CLOUD || {}; return { url: (st.url || c.url || '').trim().replace(/\/+$/, ''), key: (st.key || c.key || '').trim() }; };
   const configured = () => !!(cfg().url && cfg().key);
   const linked = () => configured() && !!st.session && !!st.company;
-  const pending = () => Object.keys(st.dirty).length;
+  // Legacy queues had no company field; preserve their current association if known.
+  if (st.company && Array.isArray(st.rejQ)) st.rejQ.forEach(x => { if (!x.company) x.company = st.company; });
+  const pending = () => Object.keys(st.dirty).length + (st.rejQ || []).length;
 
   /* ---------- تتبّع التغييرات ---------- */
   function recs() {
@@ -27,25 +29,31 @@ const Cloud = (() => {
     return m;
   }
   function track() {
-    if (window.__tabInactive) return;
+    if (window.__tabInactive || (st.owner && db.__salesProjection)) return false;
     const now = recs();
+    let durable = true;
     // منسجّل التغييرات حتى لو انتهى تسجيل الدخول (الشركة لسا مربوطة) — هيك بترتفع أول ما ترجع تسجّل دخول
     if (snap && configured() && st.company) {
       // منسجّل وقت أول تغيير ما ارتفع (حتى ننبّه إذا طوّل)
       for (const k in now) if (now[k] !== snap[k]) st.dirty[k] = st.dirty[k] || Date.now();
       for (const k in snap) if (!(k in now)) st.dirty[k] = st.dirty[k] || Date.now();
-      saveSt(); if (linked()) schedule(1500);
+      durable = saveSt(); if (linked()) schedule(1500);
     }
     snap = now; pill();
+    if (!durable) toast('تعذّر حفظ قائمة المزامنة — لا تغلق البرنامج قبل إعادة الحفظ', 1);
+    return durable;
   }
   function markAllDirty() { st.dirty = {}; Object.keys(recs()).forEach(k => (st.dirty[k] = 1)); saveSt(); }
 
   /* ---------- الاتصال بـ Supabase ---------- */
   async function http(path, opt = {}, auth = true) {
     const { url, key } = cfg();
-    if (auth) await ensureToken();
+    const session = auth ? await ensureToken() : null;
+    // Do not send an old request under a different account after awaiting refresh.
+    if (auth && (st.session !== session || cfg().url !== url || cfg().key !== key))
+      throw new Error('تغيّرت جلسة الدخول — أُلغيت العملية القديمة');
     const h = { apikey: key, 'Content-Type': 'application/json', ...(opt.headers || {}) };
-    if (auth) h.Authorization = 'Bearer ' + st.session.access_token;
+    if (auth) h.Authorization = 'Bearer ' + session.access_token;
     let r;
     try { r = await fetch(url + path, { ...opt, headers: h }); }
     catch (e) { throw new Error('تعذّر الاتصال بالسيرفر (تحقق من الإنترنت أو رابط المشروع)'); }
@@ -71,22 +79,43 @@ const Cloud = (() => {
     st.session = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in || 3600) * 1000, email: j.user?.email, uid: j.user?.id };
     saveSt();
   }
+  // A refresh token may be rotated by the server. Share one refresh per
+  // session, and never apply a response to a logged-out/replaced session.
+  let tokenRefresh = null;
   async function ensureToken() {
-    if (!st.session) throw new Error('يجب تسجيل الدخول');
-    if (Date.now() < st.session.expires_at - 60000) return;
+    const session = st.session;
+    if (!session) throw new Error('يجب تسجيل الدخول');
+    if (Date.now() < session.expires_at - 60000) return session;
     const { url, key } = cfg();
-    const r = await fetch(url + '/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { apikey: key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: st.session.refresh_token }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      if (r.status === 400 || r.status === 401) { st.session = null; saveSt(); }
-      throw new Error('انتهت الجلسة، سجّل الدخول من جديد');
-    }
-    setSession(j);
+    const current = () => st.session === session && cfg().url === url && cfg().key === key;
+    if (tokenRefresh?.session === session && tokenRefresh.url === url && tokenRefresh.key === key)
+      return tokenRefresh.promise;
+    const job = { session, url, key, promise: null };
+    job.promise = (async () => {
+      const r = await fetch(url + '/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { apikey: key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: session.refresh_token }) });
+      const j = await r.json().catch(() => ({}));
+      if (!current()) throw new Error('تغيّرت جلسة الدخول — أُلغيت العملية القديمة');
+      if (!r.ok) {
+        if (r.status === 400 || r.status === 401) { st.session = null; saveSt(); }
+        throw new Error('انتهت الجلسة، سجّل الدخول من جديد');
+      }
+      if (!j || typeof j.access_token !== 'string' || !j.access_token ||
+          typeof j.refresh_token !== 'string' || !j.refresh_token ||
+          (session.uid && j.user?.id !== session.uid))
+        throw new Error('رد تجديد الجلسة غير صالح');
+      setSession(j);
+      return st.session;
+    })();
+    tokenRefresh = job;
+    try { return await job.promise; }
+    finally { if (tokenRefresh === job) tokenRefresh = null; }
   }
 
   /* ---------- رفع وتنزيل ---------- */
   async function push() {
     if (expired()) return; // الاشتراك خلص: السيرفر رح يرفض — منخلّي التعديلات لحتى يتجدد
+    if (window.Store && (await Store.flush()) === false) throw new Error('تعذّر تأكيد الحفظ على الجهاز — لم تُرفع التغييرات بعد');
+    if (!saveSt()) throw new Error('تعذّر حفظ قائمة المزامنة على الجهاز');
     // موبايل المندوب (وضع البيّاع) بيرفع فواتيره وسنداتها بس — ما بيلمس المواد ولا الحسابات ولا الإعدادات
     // (هيك ما بيرجّع سعر قديم فوق تعديلات المدير)
     if (typeof isSeller === 'function' && isSeller()) {
@@ -95,8 +124,19 @@ const Cloud = (() => {
       // تنزيل كامل من جديد (مرة وحدة، أو إذا انشالت تعديلات محلية): هيك بياخد أسعار المدير يلي كانت متجاهلة
       if (dropped || !st.fullPull1 || !st.fullPull2) { st.lastPull = null; st.fullPull1 = 1; st.fullPull2 = 1; saveSt(); }
     }
-    const keys = Object.keys(st.dirty); if (!keys.length) return;
+    if(st.privateSales || db.__salesProjection) {
+      for(const d of db.invoices) if(d.stockOnly) delete st.dirty['invoices/'+d.id];
+    }
+    const keys = Object.keys(st.dirty); if (!keys.length) { if (!st.owner) await sendRejects(); return; }
     const cur = recs(), sent = {};
+    // Upload dependencies before the documents that reference them.
+    const rank=k=>({accounts:0,items:1,groups:2,settings:3,invoices:4,vouchers:5,entries:6,transfers:7,seq:8}[k.split('/')[0]]??9);
+    const dates=new Map(db.invoices.map(d=>['invoices/'+d.id,[d.returnOf?1:0,d.date||'',num(d.created)]]));
+    keys.sort((a,b)=>{
+      const r=rank(a)-rank(b);if(r)return r;
+      const A=dates.get(a),B=dates.get(b);
+      return A&&B?A[0]-B[0]||A[1].localeCompare(B[1])||A[2]-B[2]:0;
+    });
     const rows = keys.map(k => {
       const i = k.indexOf('/'), kind = k.slice(0, i), id = k.slice(i + 1);
       sent[k] = cur[k];
@@ -115,13 +155,17 @@ const Cloud = (() => {
           try { await up([r]); }
           catch (e2) {
             if (!denied(e2)) throw e2;
-            bad++; delete st.dirty[r.kind + '/' + r.id]; sent[r.kind + '/' + r.id] = undefined;
-            // موبايل المندوب: تعديله المرفوض ما بيضيع — بيوصل للمدير يشوفه ويقرّر
-            if (!st.owner && (r.kind === 'invoices' || r.kind === 'vouchers')) queueReject(r);
+            const k = r.kind + '/' + r.id;
+            // Never drop a denied owner write or a newer local edit.
+            if (st.owner) throw e2;
+            if (recs()[k] !== sent[k]) continue;
+            if (r.kind !== 'invoices' && r.kind !== 'vouchers') throw e2;
+            queueReject(r); // durable queue must succeed before removing dirty state
+            bad++; delete st.dirty[k]; sent[k] = undefined;
           }
         }
         if (bad) {
-          st.lastPull = null; saveSt();
+          st.lastPull = null; st.privateRev=null; saveSt();
           toast(`⚠️ ${bad} تعديل لم تقبله السحابة (مسموح للمدير فقط) — أُعيدت النسخة الأصلية${st.owner ? '' : '، وأُرسل تعديلك إلى المدير ليقرّر'}`, 1);
         }
       }
@@ -135,13 +179,16 @@ const Cloud = (() => {
      المندوب عدّل فاتورته/سنده وهو بلا نت، والمدير كان عدّلها قبله (أو مو إله): السيرفر بيرفض تعديله.
      بدل ما يضيع: منبعته لجدول لحاله، والمدير بيشوفه على موبايله وبيقرّر (يعتمده أو يتجاهله) */
   function queueReject(r) {
-    const q = (st.rejQ || []).filter(x => !(x.kind === r.kind && x.id === r.id));
-    q.push({ kind: r.kind, id: r.id, data: r.deleted ? null : r.data, rep: (typeof myRep === 'function' && myRep()) || '' });
-    st.rejQ = q.slice(-50); saveSt();
+    const old = st.rejQ || [];
+    const q = old.filter(x => !(x.company === st.company && x.kind === r.kind && x.id === r.id));
+    q.push({ company: st.company, kind: r.kind, id: r.id, data: r.deleted ? null : r.data, rep: (typeof myRep === 'function' && myRep()) || '' });
+    st.rejQ = q;
+    if (!saveSt()) { st.rejQ = old; throw new Error('تعذّر حفظ التعديل المرفوض على الجهاز — لم تُحذف العملية المحلية'); }
   }
   async function sendRejects() {
     if (!st.rejQ || !st.rejQ.length) return;
-    const list = st.rejQ.slice();
+    const list = st.rejQ.filter(x => x.company === st.company).slice(0, 25);
+    if (!list.length) return;
     try {
       await http('/rest/v1/rejected_edits', { method: 'POST', headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(list.map(x => ({ company_id: st.company, kind: x.kind, rec_id: x.id, data: x.data, rep: String(x.rep || '').slice(0, 60) }))) });
@@ -261,20 +308,87 @@ const Cloud = (() => {
     else arr.push(r.data);
     return true;
   }
+  let pullNeedsWrite = false;
+  async function privacyMode() {
+    if(st.owner || st.coll) return {enabled:false};
+    try {
+      const mode=await http('/rest/v1/rpc/sales_privacy_mode',{method:'POST',body:JSON.stringify({p_company:st.company})});
+      if(mode && typeof mode.enabled==='boolean') return mode;
+      if(st.privateSales) throw new Error('تعذّر التحقق من صلاحيات القراءة الجديدة');
+      return {enabled:false}; // older mock/server response
+    } catch(e) {
+      if(!st.privateSales && (e.status===404 || /Could not find the function|PGRST202/i.test(e.message))) return {enabled:false};
+      throw e;
+    }
+  }
+  async function pullPrivate(mode) {
+    if(!mode.name || typeof mode.revision!=='string') throw new Error('هوية نقطة البيع غير مؤكدة');
+    if(st.privateSales===st.company && db.__salesProjection===st.company && st.privateRev===mode.revision && !pullNeedsWrite) return false;
+    const company=st.company, staged={...seed(),__salesProjection:company,accounts:[],items:[],groups:[],invoices:[],vouchers:[],entries:[],transfers:[],seq:{...db.seq}};
+    let kind='',id='';
+    for(;;) {
+      const rows=await http('/rest/v1/rpc/sales_private_page',{method:'POST',body:JSON.stringify({p_company:company,p_after_kind:kind,p_after_id:id,p_limit:500})});
+      if(!Array.isArray(rows) || st.company!==company || window.__savingDocument) throw new Error('تأجل تنزيل بيانات نقطة البيع');
+      for(const row of rows) {
+        kind=row.kind; id=row.id;
+        if(!row.data || row.deleted) continue;
+        if(kind==='settings') { staged.settings={...seed().settings,...row.data}; continue; }
+        if(kind==='seq') { for(const [k,v] of Object.entries(row.data)) if(num(v)>num(staged.seq[k])) staged.seq[k]=num(v); continue; }
+        if(!KINDS.includes(kind)) throw new Error('نوع سجل غير صالح في نقطة البيع');
+        const d=(kind==='invoices'||kind==='vouchers')?cleanDoc(kind,row.data,id):row.data;
+        if(!d || d.id!==id) throw new Error('تعذّر قراءة سجل من نقطة البيع؛ بقيت البيانات المحلية محفوظة');
+        staged[kind].push(d);
+      }
+      if(rows.length<500) break;
+    }
+    // A changed scope or record set during a multi-page download requires retry;
+    // never replace the local snapshot with a mixture of revisions.
+    const check=await privacyMode();
+    if(!check.enabled || check.name!==mode.name || check.revision!==mode.revision || st.company!==company || window.__savingDocument)
+      throw new Error('تغيّرت بيانات نقطة البيع أثناء التنزيل — ستُعاد المحاولة');
+    const changed=!same(staged,db);
+    // Keep unsent real documents, including those created while the network was busy.
+    for(const k of ['invoices','vouchers']) for(const d of db[k]) {
+      if(d.stockOnly || !st.dirty[k+'/'+d.id]) continue;
+      const i=staged[k].findIndex(x=>x.id===d.id);
+      if(i<0) staged[k].push(d); else staged[k][i]=d;
+    }
+    // Persist the scope marker FIRST; a crash between writes must not let an owner
+    // session upload a redacted snapshot as a complete company database.
+    st.privateSales=company; st.privateRev=null;
+    if(!saveSt()) throw new Error('تعذّر حفظ نطاق الصلاحيات — لم تُستبدل البيانات');
+    const raw=JSON.stringify(staged);
+    if(window.Store) { if(!(await Store.write(raw))) throw new Error('تعذّر حفظ نسخة نقطة البيع؛ لم تُستبدل البيانات'); }
+    else localStorage.setItem(DBKEY,raw);
+    db=staged; _eng=null; _acc=null; snap=recs();
+    st.privateSales=company;st.privateRev=mode.revision;st.lastPull=null;pullNeedsWrite=false;
+    try{localStorage.setItem('daftar_rep_name',mode.name);}catch(e){/* scope is server-enforced */}
+    if(!saveSt()) throw new Error('تعذّر حفظ حالة خصوصية نقطة البيع');
+    $('#coName').textContent=db.settings.company;
+    return changed;
+  }
   async function pull() {
-    let changed = false, first = true, since = st.lastPull, newest = st.lastPull, remoteSeq = null;
+    const mode=await privacyMode();
+    if(mode.enabled) return pullPrivate(mode);
+    const leavingPrivacy=!!(st.privateSales||db.__salesProjection);
+    if(leavingPrivacy) st.lastPull=null;
+    let changed = false, first = true, since = st.lastPull, newest = st.lastPull, remoteSeq = null, cursor=null;
     // تنزيل كامل بموبايل المندوب: منعرف شو الحسابات اللي بالسحابة (الباقي ضافه هو وما وصل للمدير)
     const seen = !since && !st.coll && typeof isSeller === 'function' && isSeller() ? new Set() : null;
     // محصّل الديون: كل فترة تنزيل كامل، ويلي ما عاد يوصلنا (زبون انشال منه، فاتورة انتقلت لزبون تاني) بينمسح من عنده
-    const all = !since && st.coll ? new Set() : null;
+    const all = !since && (st.coll || leavingPrivacy) ? new Set() : null;
     for (;;) {
-      let q = `/rest/v1/records?company_id=eq.${st.company}&select=kind,id,data,deleted,updated_at&order=updated_at.asc&limit=1000`;
-      if (since) {
-        // تداخل 10 ثوانٍ في أول صفحة حتى لا تضيع أي تعديلات متزامنة
-        const s = first ? new Date(new Date(since).getTime() - 10000).toISOString() : since;
-        q += `&updated_at=gt.${encodeURIComponent(s)}`;
+      let q = '/rest/v1/records?company_id=eq.'+encodeURIComponent(st.company)+'&select=kind,id,data,deleted,updated_at&order=updated_at.asc,kind.asc,id.asc&limit=1000';
+      if(cursor) {
+        // A timestamp alone can skip rows sharing the last page's timestamp.
+        const literal=v=>'"'+String(v).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
+        const t=literal(cursor.updated_at),k=literal(cursor.kind),i=literal(cursor.id);
+        q+='&or='+encodeURIComponent('(updated_at.gt.'+t+',and(updated_at.eq.'+t+',kind.gt.'+k+'),and(updated_at.eq.'+t+',kind.eq.'+k+',id.gt.'+i+'))');
+      } else if(since && Number.isFinite(Date.parse(since))) {
+        q+='&updated_at=gt.'+encodeURIComponent(new Date(Date.parse(since)-10000).toISOString());
       }
       const rows = await http(q);
+      if (window.__savingDocument) { pullNeedsWrite = pullNeedsWrite || changed; throw new Error('تأجل التنزيل إلى ما بعد حفظ المستند'); }
       for (const r of rows) {
         if (r.kind === 'seq') remoteSeq = r.data;
         if (seen && r.kind === 'accounts' && !r.deleted) seen.add(r.id);
@@ -283,10 +397,13 @@ const Cloud = (() => {
         since = r.updated_at;
         if (!newest || new Date(r.updated_at) > new Date(newest)) newest = r.updated_at;
       }
-      first = false;
-      if (rows.length < 1000) break;
+      first=false;
+      if(rows.length<1000) break;
+      const next=rows[rows.length-1];
+      if(cursor && next.updated_at===cursor.updated_at && next.kind===cursor.kind && next.id===cursor.id)
+        throw new Error('توقف مؤشر التنزيل — لم تُعتمد مزامنة ناقصة');
+      cursor=next;
     }
-    st.lastPull = newest;
     if (all) {
       for (const k of KINDS) {
         const arr = db[k] || [], keep = arr.filter(x => all.has(k + '/' + x.id) || st.dirty[k + '/' + x.id]);
@@ -309,11 +426,18 @@ const Cloud = (() => {
       }
     }
     if (rejected) { console.warn('daftar: rejected', rejected, 'invalid records from cloud'); rejected = 0; }
-    if (changed) {
-      try { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(DBKEY, j); } catch (e) { /* */ }
+    if(leavingPrivacy && db.__salesProjection) { delete db.__salesProjection; changed=true; }
+    if (changed || pullNeedsWrite) {
+      pullNeedsWrite = true;
       _eng = null; _acc = null;
+      const j = JSON.stringify(db);
+      if (window.Store) { if (!(await Store.write(j))) throw new Error('لم يُحفظ التنزيل محلياً — ستُعاد المحاولة'); }
+      else localStorage.setItem(DBKEY, j);
+      pullNeedsWrite = false;
       $('#coName').textContent = db.settings.company;
     }
+    st.lastPull = newest;
+    if(leavingPrivacy) { st.privateSales=null; st.privateRev=null; }
     snap = recs();
     if (remoteSeq && Object.keys(db.seq).some(x => (remoteSeq[x] || 0) < db.seq[x])) st.dirty['seq/main'] = 1;
     saveSt();
@@ -352,8 +476,10 @@ const Cloud = (() => {
   function keepStash(x) {
     if (!x) return;
     const old = readStash();
-    if (old && old.company === x.company) { const ids = new Set(x.docs.map(d => d.id)); x.docs.push(...old.docs.filter(d => !ids.has(d.id))); Object.assign(x.names, old.names); }
-    try { localStorage.setItem(STASH, JSON.stringify(x)); } catch (e) { /* */ }
+    if (old && old.company !== x.company) throw new Error('توجد عمليات محفوظة لشركة أخرى — لا يمكن استبدالها');
+    if (old && old.company === x.company) { const ids = new Set(x.docs.map(d => d.kind + '/' + d.id)); x.docs.push(...old.docs.filter(d => !ids.has(d.kind + '/' + d.id))); Object.assign(x.names, old.names); }
+    // If preservation fails, callers must not clear the original database.
+    localStorage.setItem(STASH, JSON.stringify(x));
   }
   /* ---------- محصّل الديون: موبايل بيشوف زباين محدّدين بس ----------
      المدير بيختار الزباين، والسيرفر ما بيبعت لهالموبايل إلا داتاهن. إذا تغيّرت القائمة (أو صار/ما عاد محصّل)
@@ -362,6 +488,7 @@ const Cloud = (() => {
     let row = null;
     try {
       const l = await http('/rest/v1/collectors?select=name,accounts&company_id=eq.' + encodeURIComponent(st.company) + '&user_id=eq.' + encodeURIComponent(st.session.uid || ''));
+      if (window.__savingDocument) return false;
       row = Array.isArray(l) && l[0] ? { name: String(l[0].name || ''), accounts: (Array.isArray(l[0].accounts) ? l[0].accounts : []).map(String).sort() } : null;
     } catch (e) { if (e.status === 404 || /collectors|Could not find|does not exist|جداول قاعدة البيانات/i.test(e.message)) return false; else throw e; } // الجدول لسا ما انعمل: مندوب عادي
     const sig = row ? JSON.stringify(row) : '';
@@ -384,17 +511,19 @@ const Cloud = (() => {
     return true;
   }
   async function sync(manual) {
-    if (busy || window.__tabInactive) return; // تبويب تاني هو الشغّال
+    if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
     if (configured() && !st.session && st.company && !st.owner && st.posReq && navigator.onLine) await relink(manual);
     if (!linked() || busy) return;
     if (!navigator.onLine) { lastErr = 'offline'; pill(); if (manual) toast('لا يوجد اتصال بالإنترنت — التغييرات محفوظة على الجهاز', 1); return; }
     // مرة وحدة على موبايل صاحب الشركة: رفع كل البيانات (يلي تعدّلت وقت كان تسجيل الدخول منتهي وما ارتفعت)
+    if(st.owner && (st.privateSales || db.__salesProjection)) { lastErr='يجب إعادة فتح الشركة بحساب المدير قبل المزامنة'; pill(); return; }
     if (st.owner && !st.fullPush1) { markAllDirty(); st.fullPush1 = 1; saveSt(); }
     busy = true; pill();
     try {
       // موبايل مندوب: إذا المدير وقّفه (ما عاد عضو بالشركة) منمسح بيانات الشركة من الموبايل كلها
       if (!st.owner) {
         const l = await http('/rest/v1/companies?select=id&id=eq.' + encodeURIComponent(st.company));
+        if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
         const member = Array.isArray(l) && l.length > 0;
         if (member && st.relink) { st.relink = 0; st.lastPull = null; saveSt(); toast('✓ أُعيد تفعيل هذا الجهاز — جارٍ رفع المبيعات'); }
         if (Array.isArray(l) && !member) {
@@ -414,6 +543,7 @@ const Cloud = (() => {
       }
       await subCheck();
       await push();
+      if (window.__savingDocument) { busy = false; pill(); schedule(500); return; }
       let forcePull = false;
       if (!st.owner) forcePull = await collCheck();
       if (st.coll && (forcePull || !st.collFullAt || Date.now() - st.collFullAt > 6e5 || manual)) st.lastPull = null;
@@ -575,7 +705,11 @@ const Cloud = (() => {
           await http('/rest/v1/companies', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, name }) });
           // محل جديد بيبلّش فاضي: ولا شي من بيانات محل تاني كان على هالموبايل بيرتفع لعنده
           // (تسجيل الخروج ما بيمسح الموبايل) — وبنحفظ نسخة «قبل آخر رجوع» احتياط
-          if (gate) { if (typeof snapshotPre === 'function') await snapshotPre(); db = seed(); db.settings.company = name; save(); }
+          if (gate) {
+            if (typeof snapshotPre === 'function' && !(await snapshotPre())) throw new Error('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات');
+            db = seed(); db.settings.company = name;
+            if (!(await save())) throw new Error('تعذّر حفظ الشركة على الجهاز');
+          }
           Object.assign(st, { company: id, companyName: name, owner: true, lastPull: null, paidUntil: null }); markAllDirty();
           snap = recs(); await sync(true);
           if (gate) ownerHere(); else rerender();
@@ -643,9 +777,11 @@ const Cloud = (() => {
     const r = await fetch(url + '/rest/v1/companies?select=id,name,owner&owner=eq.' + uid + '&order=created_at', { headers: { apikey: key, Authorization: 'Bearer ' + j.access_token } });
     const list = r.ok ? await r.json() : [];
     if (!list.length) throw new Error('هذا الحساب ليس صاحب شركة — استخدم إيميل المدير الذي أنشأ الشركة');
-    if (pending() && !confirm(`يوجد ${pending()} تغيير لم يُرفع بعد من نقطة البيع، وقد يضيع إذا تابعت. متابعة؟`)) return;
+    if (pending() && !list.some(c => c.id === st.company)) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
+    if((st.privateSales||db.__salesProjection) && pending()) throw new Error('يجب رفع العمليات المعلّقة قبل تغيير الحساب');
     setSession(j); st.posReq = null;
     const same = list.find(c => c.id === st.company);
+    if(same && (st.privateSales||db.__salesProjection)) { if(pending()) throw new Error('يجب رفع العمليات المعلّقة قبل فتح دفتر المدير'); await openCompany(same); return; }
     if (same) { st.owner = true; if (st.coll) { st.coll = null; st.collSig = ''; st.lastPull = null; } saveSt(); ownerHere(); setTimeout(() => sync(), 300); return; }
     await openCompany(list[0]);
   }
@@ -657,22 +793,28 @@ const Cloud = (() => {
     toast('✓ أهلاً — هذا جهاز المدير، عاد البرنامج كاملاً');
   }
   async function openCompany(c) {
+    if (pending() && st.company && st.company !== c.id) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
     const backup = db;
     Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false });
     db = { ...seed(), accounts: [], items: [], groups: [], invoices: [], vouchers: [], entries: [], seq: {} };
     try {
       if (!st.owner) await collCheck(); // محصّل ديون؟ منعرف قبل التنزيل
       await pull();
-      if (!db.accounts.length) { db = { ...seed(), settings: { ...seed().settings, ...db.settings } }; markAllDirty(); }
-      { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(DBKEY, j); } _eng = null; _acc = null; snap = recs();
+      if (!db.accounts.length && st.owner) {
+        // An incomplete chart of accounts must not erase already downloaded documents.
+        db.accounts = seed().accounts;
+        db.settings = { ...seed().settings, ...db.settings };
+        markAllDirty();
+      }
+      { const j = JSON.stringify(db); if (window.Store) { if (!(await Store.write(j))) throw new Error('تعذّر حفظ بيانات الشركة'); } else localStorage.setItem(DBKEY, j); } _eng = null; _acc = null; snap = recs();
       $('#coName').textContent = db.settings.company;
       // مبيعات كانت محفوظة من قبل ما ينوقف هالموبايل: بترجع وبترتفع هلق
       const sx = readStash();
       if (sx && sx.company === c.id) {
         let n = 0;
         for (const { kind, ...d } of sx.docs) if (KINDS.includes(kind) && !db[kind].some(x => x.id === d.id)) { db[kind].push(d); n++; }
+        if (n) { if (!(await save())) throw new Error('لم يكتمل استرجاع العمليات المحفوظة'); toast(`✓ ${n} فاتورة/سند كانت محفوظة — جارٍ رفعها إلى المدير`); }
         localStorage.removeItem(STASH);
-        if (n) { save(); toast(`✓ ${n} فاتورة/سند كانت محفوظة — جارٍ رفعها إلى المدير`); }
       }
       await sync();
       if (st.owner) ownerHere();
@@ -750,20 +892,32 @@ const Cloud = (() => {
 
   /* ---------- الترقيم: كل جهاز بيحجز الرقم الجاي من السيرفر سلفاً — ما بيتكرر رقم بين جهازين ---------- */
   st.res = st.res || {};
+  // Reservations belong to a company, not just a document type.
+  if (st.resCompany !== st.company) { st.res = {}; st.resCompany = st.company; saveSt(); }
   const resBusy = {};
+  function reservationScope() {
+    if (st.resCompany === st.company) return;
+    st.res = {}; st.resCompany = st.company; saveSt();
+  }
   async function reserve(key) {
-    if (!key || !linked() || st.res[key] || resBusy[key] || !navigator.onLine) return;
-    resBusy[key] = 1;
+    reservationScope();
+    const company = st.company, token = company + '/' + key;
+    if (!key || !linked() || st.res[key] || resBusy[token] || !navigator.onLine) return;
+    resBusy[token] = 1;
     try {
-      const n = await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: st.company, p_key: key, p_min: num(db.seq[key]) }) });
-      if (num(n) > 0) { st.res[key] = num(n); saveSt(); }
+      const n = await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: company, p_key: key, p_min: num(db.seq[key]) }) });
+      if (st.company === company && st.resCompany === company && Number.isSafeInteger(num(n)) && num(n) > 0) { st.res[key] = num(n); if (!saveSt()) delete st.res[key]; }
     } catch (e) { /* الدالة لسا ما انعملت بالسيرفر، أو ما في نت — منرجع للترقيم المحلي */ }
-    resBusy[key] = 0;
+    finally { delete resBusy[token]; }
   }
   // الرقم المحجوز (إذا في) — وبعدها منحجز يلي بعده بالخلفية
   function take(key) {
+    reservationScope();
     const n = st.res[key]; if (!n) return 0;
-    delete st.res[key]; saveSt(); setTimeout(() => reserve(key), 300);
+    delete st.res[key];
+    // Do not consume a reservation which could reappear on restart after a failed storage write.
+    if (!saveSt()) return 0;
+    setTimeout(() => reserve(key), 300);
     return n;
   }
   const seqKey = (d, kind) => (kind === 'entries' ? 'entry' : d.type + (d.rep ? '@' + d.rep : ''));
@@ -785,7 +939,11 @@ const Cloud = (() => {
           const sk = seqKey(d, kind);
           try { n = num(await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: st.company, p_key: sk, p_min: num(db.seq[sk]) }) })); } catch (e) { /* */ }
           if (!n) continue;
-          const old = d.no; d.no = n; delete d.nl; db.seq[sk] = Math.max(num(db.seq[sk]), n);
+          // Keep the printed number as a searchable historical alias, without touching amounts.
+          if (!Number.isSafeInteger(n) || n <= 0 || db[kind].some(x => seqKey(x,kind) === sk && x.no === n)) continue;
+          const old = d.no;
+          d.previousNos = [...new Set([...documentNumberHistory(d), old].filter(x => Number.isSafeInteger(x) && x > 0))];
+          d.no = n; delete d.nl; db.seq[sk] = Math.max(num(db.seq[sk]), n);
           fixed.push(`${kind === 'invoices' ? 'فاتورة' : kind === 'vouchers' ? 'سند' : 'قيد'} ${old} ← ${n}`);
         }
       }

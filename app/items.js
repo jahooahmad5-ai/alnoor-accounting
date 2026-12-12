@@ -237,6 +237,11 @@ function itemForm(it, defGroup, after) {
       if (o.buyPrice && (!it || o.buyPrice !== num(it.buyPrice))) { o.buyOk = 1; o.autoBuy = 0; }
       fillPrices(o);
       if (priceBad(o.sellPrice, o.buyPrice)) { toast(priceBadMsg('', o.sellPrice, o.buyPrice), 1); return false; }
+      if (it) {
+        try {
+          if (itemAccountingChange(it,o) && !confirm('هذا التعديل يغيّر تكلفة مبيعات تقديرية سابقة وأرباحها. راجع الفترة قبل المتابعة. هل تريد المتابعة؟')) return false;
+        } catch(e) { toast(e.message,1); return false; }
+      }
       if (it && num(it.sellPrice) !== o.sellPrice) o.sellAt = Date.now(); // وقت تعديل سعر المبيع (لتنبيه «السعر ما تعدّل» عند الزباين)
       const nid = it ? it.id : uid();
       if (it) Object.assign(it, o); else db.items.push({ id: nid, ...o });

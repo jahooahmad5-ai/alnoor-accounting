@@ -34,6 +34,11 @@ create table if not exists public.records (
   primary key (company_id, kind, id)
 );
 create index if not exists records_sync_idx on public.records (company_id, updated_at);
+-- Composite cursor and filtered reference lookup; no business rows rewritten.
+create index if not exists records_sync_cursor_idx on public.records (company_id, updated_at, kind, id);
+create index if not exists records_return_source_idx on public.records (company_id, (data->>'returnOf')) where kind='invoices' and not deleted and data ? 'returnOf';
+create index if not exists records_fx_source_idx on public.records (company_id, (data->'fxSettlement'->>'invoiceId')) where kind='vouchers' and not deleted and data ? 'fxSettlement';
+create index if not exists records_voucher_invoice_idx on public.records (company_id, (data->>'inv')) where kind='vouchers' and not deleted and data ? 'inv';
 
 -- هل المستخدم الحالي عضو في الشركة؟
 create or replace function public.is_member(c uuid) returns boolean
@@ -156,6 +161,7 @@ create or replace function public.jnum(t text) returns numeric
 language plpgsql immutable as $$
 begin
   if t is null or btrim(t) = '' then return null; end if;
+  if t !~ '^\s*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\s*$' then return null; end if;
   return t::numeric;
 exception when others then return null;
 end $$;
@@ -165,26 +171,40 @@ end $$;
 --   المحصّل: سند قبض بس، لزبون من زباينه، على صندوقه — ولا فواتير
 create or replace function public.rep_can_write(c uuid, k text, d jsonb) returns boolean
 language plpgsql security definer stable set search_path = public as $$
-declare cn text; ca text[]; coll boolean; g numeric := 0; q numeric; pr numeric; l jsonb;
+declare cn text; ca text[]; coll boolean; g numeric := 0; q numeric; pr numeric; l jsonb; disc numeric; extra numeric;
 begin
+  if not public.is_member(c) then return false; end if;
   select name, accounts into cn, ca from public.collectors where company_id = c and user_id = auth.uid();
   coll := found;
   if k = 'seq' then return true; end if;
-  if d is null or coalesce(d->>'rep', '') = '' then return false; end if;
+  -- Use the approved server-side identity, never an arbitrary name supplied by the device.
+  -- Legacy email-based members use their account email.
+  if not coll then
+    select nullif(btrim(name), '') into cn from public.pos_requests
+      where company_id = c and user_id = auth.uid() and approved;
+    if not found then
+      select email into cn from auth.users where id = auth.uid();
+    end if;
+  end if;
+  if cn is null or d is null or d->>'rep' is distinct from cn then return false; end if;
+  if coalesce(d->>'cur', 'base') not in ('base', 'fx') then return false; end if;
+  if d->>'cur' = 'fx' and coalesce(public.jnum(d->>'rate'), 0) <= 0 then return false; end if;
   if k = 'vouchers' then
     if d->>'type' is distinct from 'receipt' or coalesce(public.jnum(d->>'amount'), 0) <= 0 then return false; end if;
-    if coll and (d->>'rep' is distinct from cn or not (d->>'acc' = any(ca))) then return false; end if;
+    if coll and not coalesce(d->>'acc' = any(ca), false) then return false; end if;
     return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep');
   end if;
   if k = 'invoices' then
     if coll or d->>'type' is distinct from 'sale' or jsonb_typeof(d->'lines') is distinct from 'array' then return false; end if;
+    if jsonb_array_length(d->'lines') = 0 then return false; end if;
     for l in select * from jsonb_array_elements(d->'lines') loop
-      q := public.jnum(l->>'qty'); pr := coalesce(public.jnum(l->>'price'), 0);
-      if q is null or q <= 0 or pr < 0 then return false; end if;
+      q := public.jnum(l->>'qty'); pr := public.jnum(l->>'price');
+      if q is null or q <= 0 or pr is null or pr < 0 then return false; end if;
       g := g + q * pr;
     end loop;
-    if coalesce(public.jnum(d->>'discount'), 0) < 0 or coalesce(public.jnum(d->>'addition'), 0) < 0
-       or coalesce(public.jnum(d->>'discount'), 0) > g + coalesce(public.jnum(d->>'addition'), 0) + 0.01 then return false; end if;
+    disc := case when coalesce(d->>'discount', '') = '' then 0 else public.jnum(d->>'discount') end;
+    extra := case when coalesce(d->>'addition', '') = '' then 0 else public.jnum(d->>'addition') end;
+    if disc is null or extra is null or disc < 0 or extra < 0 or disc > g + extra + 0.001 then return false; end if;
     if d->>'pay' = 'cash' then
       return exists (select 1 from public.records r where r.company_id = c and r.kind = 'accounts' and r.id = d->>'cashAcc' and not r.deleted and r.data->>'repBox' = d->>'rep');
     end if;
@@ -225,6 +245,8 @@ grant select, delete on public.members to authenticated;
 grant select, insert, update, delete on public.records to authenticated;
 revoke execute on function public.add_member(uuid, text) from public, anon;
 grant execute on function public.add_member(uuid, text) to authenticated;
+revoke execute on function public.is_member(uuid) from public, anon;
+revoke execute on function public.is_owner(uuid) from public, anon;
 grant execute on function public.is_member(uuid) to authenticated;
 grant execute on function public.is_owner(uuid) to authenticated;
 
@@ -247,7 +269,7 @@ create policy pos_req_insert on public.pos_requests for insert to authenticated
   with check (user_id = auth.uid() and approved = false);
 drop policy if exists pos_req_delete on public.pos_requests;
 create policy pos_req_delete on public.pos_requests for delete to authenticated
-  using (user_id = auth.uid() or exists (select 1 from public.companies c where c.id = company_id and c.owner = auth.uid()));
+  using ((user_id = auth.uid() and not approved) or exists (select 1 from public.companies c where c.id = company_id and c.owner = auth.uid()));
 grant select, insert, delete on public.pos_requests to authenticated;
 
 -- المدير بيفعّل موبايل نقطة بيع (بيصير عضو بالشركة)
@@ -357,8 +379,11 @@ alter table public.rejected_edits enable row level security;
 -- حدّ: 200 تعديل مرفوض لكل شركة لسا ما انقرّروا (حتى ما حدا يعبّي الجدول)
 create or replace function public.pending_rejects(c uuid) returns integer
 language sql security definer stable set search_path = public as $$
-  select count(*)::integer from public.rejected_edits where company_id = c;
+  select case when public.is_member(c) or public.is_owner(c)
+    then (select count(*)::integer from public.rejected_edits where company_id = c)
+    else 0 end;
 $$;
+revoke execute on function public.pending_rejects(uuid) from public, anon;
 grant execute on function public.pending_rejects(uuid) to authenticated;
 drop policy if exists rejected_insert on public.rejected_edits;
 create policy rejected_insert on public.rejected_edits for insert to authenticated
@@ -401,6 +426,7 @@ create or replace function public.pending_pos(c uuid) returns integer
 language sql security definer stable set search_path = public as $$
   select count(*)::integer from public.pos_requests where company_id = c and not approved;
 $$;
+revoke execute on function public.pending_pos(uuid) from public, anon;
 grant execute on function public.pending_pos(uuid) to authenticated;
 drop policy if exists pos_req_insert on public.pos_requests;
 create policy pos_req_insert on public.pos_requests for insert to authenticated
@@ -436,8 +462,12 @@ $$;
 
 create or replace function public.company_active(c uuid) returns boolean
 language sql security definer stable set search_path = public as $$
-  select coalesce((select paid_until is null or paid_until > now() from public.companies where id = c), false);
+  select case when public.is_member(c) or public.is_owner(c)
+    then coalesce((select paid_until is null or paid_until > now() from public.companies where id = c), false)
+    else false end;
 $$;
+revoke execute on function public.company_active(uuid) from public, anon;
+grant execute on function public.company_active(uuid) to authenticated;
 
 -- التاريخ بيحطه السيرفر: شركة جديدة ← شهر تجربة (وإذا صاحبها أخد تجربة قبل ← ما في تجربة تانية)
 -- auth.uid() فاضي = من لوحة Supabase نفسها (مسموح كل شي)
@@ -491,3 +521,493 @@ begin
 end $$;
 revoke execute on function public.admin_companies() from anon;
 revoke execute on function public.admin_set_until(uuid, timestamptz) from anon;
+
+
+-- ===================== سجل تدقيق محاسبي (إضافي، بلا تعديل للسجلات القديمة) =====================
+-- يسجل فقط التغييرات الفعلية بعد التفعيل، ولا يعيد كتابة أي مستند سابق.
+create table if not exists public.record_audit (
+  audit_id bigint generated always as identity primary key,
+  company_id uuid not null references public.companies(id) on delete cascade,
+  kind text not null,
+  record_id text not null,
+  operation text not null check (operation in ('insert','update','delete')),
+  old_data jsonb,
+  new_data jsonb,
+  old_deleted boolean,
+  new_deleted boolean,
+  actor uuid,
+  changed_at timestamptz not null default clock_timestamp()
+);
+create index if not exists record_audit_company_idx on public.record_audit(company_id, changed_at desc);
+alter table public.record_audit enable row level security;
+revoke all on public.record_audit from public, anon, authenticated;
+grant select on public.record_audit to authenticated;
+drop policy if exists audit_owner_read on public.record_audit;
+create policy audit_owner_read on public.record_audit for select to authenticated
+  using (public.is_owner(company_id));
+
+create or replace function public.audit_financial_record() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public as $audit$
+begin
+  if tg_op = 'DELETE' then
+    -- A company deletion cascades its audit data; do not recreate it.
+    if old.kind in ('invoices','vouchers','entries','transfers')
+      and exists (select 1 from public.companies where id=old.company_id) then
+      insert into public.record_audit(company_id,kind,record_id,operation,old_data,old_deleted,actor)
+        values(old.company_id,old.kind,old.id,'delete',old.data,old.deleted,auth.uid());
+    end if;
+    return old;
+  end if;
+  if new.kind not in ('invoices','vouchers','entries','transfers') then return new; end if;
+  if tg_op = 'INSERT' then
+    insert into public.record_audit(company_id,kind,record_id,operation,new_data,new_deleted,actor)
+      values(new.company_id,new.kind,new.id,'insert',new.data,new.deleted,auth.uid());
+  elsif old.data is distinct from new.data or old.deleted is distinct from new.deleted
+        or old.company_id is distinct from new.company_id or old.kind is distinct from new.kind or old.id is distinct from new.id then
+    insert into public.record_audit(company_id,kind,record_id,operation,old_data,new_data,old_deleted,new_deleted,actor)
+      values(new.company_id,new.kind,new.id,case when new.deleted and not old.deleted then 'delete' else 'update' end,
+             old.data,new.data,old.deleted,new.deleted,auth.uid());
+  end if;
+  return new;
+end $audit$;
+revoke execute on function public.audit_financial_record() from public, anon, authenticated;
+drop trigger if exists records_audit on public.records;
+create trigger records_audit after insert or update or delete on public.records
+  for each row execute function public.audit_financial_record();
+
+-- ===================== إقفال اختياري للفترات (غير مفعّل لأي شركة افتراضياً) =====================
+-- لا يُرحّل أو يعدّل أي رصيد تاريخي. الإقفال يطبق فقط عند قرار صريح من مالك الشركة.
+create table if not exists public.company_periods (
+  company_id uuid primary key references public.companies(id) on delete cascade,
+  closed_through date not null,
+  closed_by uuid,
+  closed_at timestamptz not null default clock_timestamp()
+);
+alter table public.company_periods enable row level security;
+revoke all on public.company_periods from public, anon, authenticated;
+grant select on public.company_periods to authenticated;
+drop policy if exists period_owner_read on public.company_periods;
+create policy period_owner_read on public.company_periods for select to authenticated
+  using (public.is_owner(company_id));
+
+create or replace function public.close_accounting_period(p_company uuid, p_through date) returns date
+language plpgsql security definer set search_path = pg_catalog, public as $period$
+declare previous date;
+begin
+  if not public.is_owner(p_company) then raise exception 'فقط مالك الشركة يستطيع إقفال الفترة'; end if;
+  if p_through is null or p_through > current_date then raise exception 'تاريخ إقفال غير صالح'; end if;
+  -- Serialize closing against financial record writes for this company.
+  perform 1 from public.companies where id=p_company for update;
+  select closed_through into previous from public.company_periods where company_id=p_company;
+  if previous is not null and p_through < previous then raise exception 'لا يمكن فتح فترة مقفلة بهذه العملية'; end if;
+  insert into public.company_periods(company_id,closed_through,closed_by)
+    values(p_company,p_through,auth.uid())
+  on conflict (company_id) do update set closed_through=excluded.closed_through,
+    closed_by=excluded.closed_by, closed_at=clock_timestamp();
+  return p_through;
+end $period$;
+revoke execute on function public.close_accounting_period(uuid,date) from public, anon;
+grant execute on function public.close_accounting_period(uuid,date) to authenticated;
+
+create or replace function public.check_accounting_period(c uuid, k text, d jsonb) returns void
+language plpgsql security definer set search_path = pg_catalog, public as $period$
+declare cutoff date; docdate date;
+begin
+  if k not in ('invoices','vouchers','entries','transfers') then return; end if;
+  perform 1 from public.companies where id=c for share;
+  select closed_through into cutoff from public.company_periods where company_id=c;
+  if cutoff is null then return; end if;
+  if d is null or coalesce(d->>'date','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    raise exception 'تاريخ المستند غير صالح — الفترة المالية مقفلة';
+  end if;
+  docdate := (d->>'date')::date;
+  if docdate <= cutoff then raise exception 'الفترة المالية مقفلة حتى %', cutoff; end if;
+end $period$;
+revoke execute on function public.check_accounting_period(uuid,text,jsonb) from public, anon, authenticated;
+
+create or replace function public.guard_accounting_period() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public as $period$
+begin
+  if tg_op = 'DELETE' then
+    perform public.check_accounting_period(old.company_id,old.kind,old.data);
+    return old;
+  end if;
+  if tg_op = 'UPDATE' then
+    if old.company_id is not distinct from new.company_id and old.kind is not distinct from new.kind
+      and old.id is not distinct from new.id and old.data is not distinct from new.data
+      and old.deleted is not distinct from new.deleted then return new; end if;
+    perform public.check_accounting_period(old.company_id,old.kind,old.data);
+  end if;
+  -- PostgreSQL runs BEFORE INSERT even for ON CONFLICT DO UPDATE.
+  -- Repeated synchronization of an identical closed document is not a modification.
+  if tg_op = 'INSERT' and exists (
+    select 1 from public.records r where r.company_id=new.company_id and r.kind=new.kind and r.id=new.id
+      and r.data is not distinct from new.data and r.deleted is not distinct from new.deleted
+  ) then return new; end if;
+  -- A soft delete is checked against the old document above, rather than its null tombstone.
+  if not new.deleted then perform public.check_accounting_period(new.company_id,new.kind,new.data); end if;
+  return new;
+end $period$;
+revoke execute on function public.guard_accounting_period() from public, anon, authenticated;
+drop trigger if exists records_period_guard on public.records;
+create trigger records_period_guard before insert or update or delete on public.records
+  for each row execute function public.guard_accounting_period();
+
+
+-- ===================== ضوابط إضافية اختيارية (غير مفعّلة افتراضياً) =====================
+create table if not exists public.company_write_controls (
+  company_id uuid primary key references public.companies(id) on delete cascade,
+  review_prices boolean not null default false,
+  changed_by uuid,
+  changed_at timestamptz not null default clock_timestamp()
+);
+alter table public.company_write_controls enable row level security;
+revoke all on public.company_write_controls from public, anon, authenticated;
+grant select on public.company_write_controls to authenticated;
+drop policy if exists write_controls_owner_read on public.company_write_controls;
+create policy write_controls_owner_read on public.company_write_controls for select to authenticated
+  using(public.is_owner(company_id));
+
+create or replace function public.set_price_review(p_company uuid,p_enabled boolean) returns boolean
+language plpgsql security definer set search_path=pg_catalog,public as $review$
+begin
+  if not public.is_owner(p_company) or p_enabled is null then raise insufficient_privilege; end if;
+  insert into public.company_write_controls(company_id,review_prices,changed_by)
+    values(p_company,p_enabled,auth.uid())
+  on conflict(company_id) do update set review_prices=excluded.review_prices,changed_by=excluded.changed_by,changed_at=clock_timestamp();
+  return p_enabled;
+end $review$;
+revoke execute on function public.set_price_review(uuid,boolean) from public,anon;
+grant execute on function public.set_price_review(uuid,boolean) to authenticated;
+
+-- Validate against the server's CURRENT catalog. This does not claim that an offline
+-- sale was invalid at the time of sale. A rejected record is retained in the review
+-- queue by the upgraded client, and the owner may approve it unchanged.
+create or replace function public.check_rep_price(c uuid,d jsonb) returns boolean
+language plpgsql security definer stable set search_path=pg_catalog,public as $review$
+declare l jsonb; gross numeric:=0; qty numeric; price numeric; rate numeric; discount numeric; addition numeric; factor numeric; sp numeric;
+begin
+  if jsonb_typeof(d->'lines') is distinct from 'array' or jsonb_array_length(d->'lines')=0 then return false; end if;
+  rate:=case when d->>'cur'='fx' then public.jnum(d->>'rate') else 1 end;
+  if rate is null or rate<=0 then return false; end if;
+  for l in select * from jsonb_array_elements(d->'lines') loop
+    qty:=public.jnum(l->>'qty'); price:=public.jnum(l->>'price');
+    if qty is null or qty<=0 or price is null or price<0 then return false; end if;
+    gross:=gross+qty*price;
+  end loop;
+  discount:=coalesce(public.jnum(d->>'discount'),0); addition:=coalesce(public.jnum(d->>'addition'),0);
+  factor:=case when gross>0 then (gross-discount+addition)/gross else 1 end;
+  for l in select * from jsonb_array_elements(d->'lines') loop
+    select public.jnum(r.data->>'sellPrice') into sp from public.records r
+      where r.company_id=c and r.kind='items' and r.id=l->>'item' and not r.deleted;
+    if not found then return false; end if;
+    if sp>0 then
+      price:=public.jnum(l->>'price')*rate;
+      if price>round(sp*1.15,2)+0.001 or round(price*factor,2)<round(sp*0.85,2)-0.001 then return false; end if;
+    end if;
+  end loop;
+  return true;
+exception when others then return false;
+end $review$;
+revoke execute on function public.check_rep_price(uuid,jsonb) from public,anon,authenticated;
+
+create or replace function public.guard_price_review() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $review$
+declare prior jsonb;
+begin
+  if new.kind<>'invoices' or new.deleted or new.data->>'type' is distinct from 'sale' or public.is_owner(new.company_id) then return new; end if;
+  if not exists(select 1 from public.company_write_controls where company_id=new.company_id and review_prices) then return new; end if;
+  if tg_op='UPDATE' then prior:=old.data;
+  else select data into prior from public.records where company_id=new.company_id and kind=new.kind and id=new.id and not deleted; end if;
+  -- Metadata-only edits and identical retries are not new pricing decisions.
+  if prior is not null and jsonb_build_array(prior->'lines',prior->'cur',prior->'rate',prior->'discount',prior->'addition')
+    is not distinct from jsonb_build_array(new.data->'lines',new.data->'cur',new.data->'rate',new.data->'discount',new.data->'addition') then return new; end if;
+  if not public.check_rep_price(new.company_id,new.data) then
+    raise exception using errcode='42501',message='price review: current catalog differs; manager review required';
+  end if;
+  return new;
+end $review$;
+revoke execute on function public.guard_price_review() from public,anon,authenticated;
+drop trigger if exists records_price_review on public.records;
+create trigger records_price_review before insert or update on public.records for each row execute function public.guard_price_review();
+
+-- Prevent old or untrusted clients from rewriting a posted cost or the source of a linked return.
+-- This guard is dormant for all documents that have no posting/return linkage.
+create or replace function public.guard_cost_posting() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $cost$
+declare c uuid; rid text; prior jsonb; proposed jsonb; source jsonb; src_id text; item_id text; sold numeric; returned numeric; qty numeric;
+metadata text[]:=array['note','waReq','waSent','waSkip','no','nl','previousNos','cp'];
+begin
+  if tg_op='DELETE' then
+    c:=old.company_id; rid:=old.id; prior:=old.data;
+    if old.kind<>'invoices' then return old; end if;
+    -- Allow explicit company removal cascades, but no ordinary posted document deletion.
+    if not exists(select 1 from public.companies where id=c) then return old; end if;
+  else
+    c:=new.company_id; rid:=new.id; proposed:=new.data;
+    if new.kind<>'invoices' then return new; end if;
+    if tg_op='UPDATE' then prior:=old.data;
+    else select data into prior from public.records where company_id=c and kind='invoices' and id=rid; end if;
+  end if;
+  if (prior ? 'costPosting') or exists(select 1 from public.records r where r.company_id=c and not r.deleted
+      and ((r.kind='invoices' and r.data->>'returnOf'=rid) or (r.kind='vouchers' and r.data->'fxSettlement'->>'invoiceId'=rid))) then
+    if tg_op='DELETE' then raise exception 'posted or linked invoice cannot be deleted'; end if;
+    if new.deleted or (prior-metadata) is distinct from (proposed-metadata) then raise exception 'posted or linked invoice financial fields are immutable'; end if;
+    return new;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  if not (coalesce(proposed,'{}'::jsonb) ?| array['costPosting','returnOf']) then return new; end if;
+  if not public.is_owner(c) then raise insufficient_privilege; end if;
+  if prior is not null then raise exception 'posting cannot be retrofitted to an existing invoice'; end if;
+  if new.deleted or proposed->>'type' not in ('sale','saleReturn','purchaseReturn') or proposed->'costPosting'->>'version' is distinct from '1' 
+    or jsonb_typeof(proposed->'lines') is distinct from 'array' or jsonb_typeof(proposed->'costPosting'->'costs') is distinct from 'array'
+    or jsonb_array_length(proposed->'lines')<>jsonb_array_length(proposed->'costPosting'->'costs')
+    or jsonb_array_length(proposed->'lines')=0
+    or exists(select 1 from jsonb_array_elements(proposed->'costPosting'->'costs') x where jsonb_typeof(x)<>'number' or (x::text)::numeric<0)
+    then raise exception 'invalid cost posting'; end if;
+  if exists(select 1 from jsonb_array_elements(proposed->'lines') l
+      where nullif(l->>'item','') is null or coalesce(public.jnum(l->>'qty'),0)<=0) then raise exception 'invalid posted quantity'; end if;
+  if proposed->>'type' in ('saleReturn','purchaseReturn') then
+    src_id:=proposed->>'returnOf';
+    if src_id is null or src_id=rid then raise exception 'missing source sale'; end if;
+    -- Serialize concurrent linked returns by locking the source sale.
+    select data into source from public.records where company_id=c and kind='invoices' and id=src_id and not deleted for update;
+    if source is null or source->>'type' is distinct from (case when proposed->>'type'='purchaseReturn' then 'purchase' else 'sale' end) or coalesce(source->>'party','')<>coalesce(proposed->>'party','')
+      or coalesce(source->>'date','9999')>coalesce(proposed->>'date','') then raise exception 'invalid source sale'; end if;
+    for item_id,qty in select l->>'item',sum(public.jnum(l->>'qty')) from jsonb_array_elements(proposed->'lines') l group by 1 loop
+      select coalesce(sum(public.jnum(l->>'qty')),0) into sold from jsonb_array_elements(source->'lines') l where l->>'item'=item_id;
+      select coalesce(sum(public.jnum(l->>'qty')),0) into returned from public.records r cross join lateral jsonb_array_elements(r.data->'lines') l
+        where r.company_id=c and r.kind='invoices' and not r.deleted and r.id<>rid and r.data->>'returnOf'=src_id and l->>'item'=item_id;
+      if item_id is null or qty is null or qty<=0 or returned+qty>sold then raise exception 'return quantity exceeds original sale'; end if;
+    end loop;
+  elsif proposed ? 'returnOf' then raise exception 'invalid return link'; end if;
+  return new;
+end $cost$;
+revoke execute on function public.guard_cost_posting() from public,anon,authenticated;
+drop trigger if exists records_cost_posting on public.records;
+create trigger records_cost_posting before insert or update or delete on public.records for each row execute function public.guard_cost_posting();
+
+-- Record keys are immutable; a change of identity must never bypass document guards.
+create or replace function public.guard_record_identity() returns trigger
+language plpgsql as $identity$
+begin
+  if (new.company_id,new.kind,new.id) is distinct from (old.company_id,old.kind,old.id) then
+    raise exception 'record identity is immutable';
+  end if;
+  return new;
+end $identity$;
+revoke execute on function public.guard_record_identity() from public,anon,authenticated;
+drop trigger if exists records_identity on public.records;
+create trigger records_identity before update on public.records for each row execute function public.guard_record_identity();
+
+-- Explicit foreign-currency allocations: only new owner-created vouchers. Source and
+-- previously allocated carrying values are checked under a lock, not trusted from a device.
+create or replace function public.guard_fx_settlement() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $fx$
+declare c uuid; rid text; prior jsonb; proposed jsonb; p jsonb; source jsonb; src_id text;
+  source_rate numeric; cash_rate numeric; amount numeric; net numeric; paid numeric:=0; applied numeric:=0;
+  remaining numeric; remaining_base numeric; expected numeric; v jsonb; x jsonb; typ text;
+  metadata text[]:=array['note','waReq','waSent','waSkip','no','nl','previousNos'];
+begin
+  if tg_op='DELETE' then
+    if old.kind<>'vouchers' then return old; end if;
+    c:=old.company_id; rid:=old.id; prior:=old.data;
+    if not exists(select 1 from public.companies where id=c) then return old; end if;
+  else
+    if new.kind<>'vouchers' then return new; end if;
+    c:=new.company_id; rid:=new.id; proposed:=new.data;
+    if tg_op='UPDATE' then prior:=old.data;
+    else select data into prior from public.records where company_id=c and kind='vouchers' and id=rid; end if;
+  end if;
+  if (prior ? 'fxSettlement') or exists(select 1 from public.records r where r.company_id=c and r.kind='vouchers' and not r.deleted
+        and r.data->'fxSettlement'->>'invoiceId'=prior->>'inv') then
+    if tg_op='DELETE' then raise exception 'settled voucher cannot be deleted'; end if;
+    if new.deleted or (prior-metadata) is distinct from (proposed-metadata) then raise exception 'settled voucher financial fields are immutable'; end if;
+    return new;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  if proposed->>'inv' is not null and exists(select 1 from public.records r where r.company_id=c and r.kind='vouchers' and not r.deleted
+      and r.data->'fxSettlement'->>'invoiceId'=proposed->>'inv') then raise exception 'invoice already has explicit FX allocations'; end if;
+  if not (coalesce(proposed,'{}'::jsonb) ? 'fxSettlement') then return new; end if;
+  if not public.is_owner(c) then raise insufficient_privilege; end if;
+  if prior is not null or new.deleted or proposed ? 'inv' then raise exception 'FX allocation must be a new independent voucher'; end if;
+  p:=proposed->'fxSettlement'; src_id:=p->>'invoiceId';
+  if p->>'version' is distinct from '1' or proposed->>'cur' is distinct from 'fx' then raise exception 'invalid FX allocation'; end if;
+  select data into source from public.records where company_id=c and kind='invoices' and id=src_id and not deleted for update;
+  if source is null or source->>'cur' is distinct from 'fx' or source->>'pay' is distinct from 'credit'
+      or source->>'party' is distinct from proposed->>'acc' or source->>'date'>proposed->>'date'
+      or source->>'type' not in ('sale','purchase') then raise exception 'invalid source invoice for FX'; end if;
+  typ:=case when source->>'type'='sale' then 'receipt' else 'payment' end;
+  source_rate:=public.jnum(source->>'rate'); cash_rate:=public.jnum(proposed->>'rate'); amount:=public.jnum(proposed->>'amount');
+  if source_rate is null or source_rate<=0 or cash_rate is null or cash_rate<=0 or amount is null or amount<=0
+      or proposed->>'type' is distinct from typ or proposed->>'acc'=proposed->>'cashAcc'
+      or public.jnum(p->>'sourceRate') is distinct from source_rate or public.jnum(p->>'rate') is distinct from cash_rate
+      or public.jnum(p->>'amount') is distinct from amount or p->>'acc' is distinct from proposed->>'acc'
+      or p->>'cashAcc' is distinct from proposed->>'cashAcc' or p->>'type' is distinct from typ
+      or p->>'date' is distinct from proposed->>'date' then raise exception 'invalid FX allocation values'; end if;
+  select round(coalesce(sum(public.jnum(l->>'qty')*public.jnum(l->>'price')),0),2)
+    -round(coalesce(public.jnum(source->>'discount'),0),2)+round(coalesce(public.jnum(source->>'addition'),0),2)
+    into net from jsonb_array_elements(source->'lines') l;
+  for v in select data from public.records where company_id=c and kind='vouchers' and not deleted and id<>rid
+      and (data->>'inv'=src_id or data->'fxSettlement'->>'invoiceId'=src_id) loop
+    x:=v->'fxSettlement';
+    if x is null and (v->>'cur' is distinct from 'fx' or public.jnum(v->>'rate') is distinct from source_rate
+       or v->>'acc' is distinct from source->>'party' or v->>'type' is distinct from typ) then raise exception 'ambiguous earlier settlement'; end if;
+    paid:=paid+coalesce(public.jnum(v->>'amount'),0);
+    applied:=applied+case when x is null then round(public.jnum(v->>'amount')*public.jnum(v->>'rate'),2)
+      else coalesce(public.jnum(x->>'appliedBase'),0) end;
+  end loop;
+  remaining:=round(net-paid,2); remaining_base:=round(round(net*source_rate,2)-round(applied,2),2);
+  if remaining_base<0 or amount>remaining then raise exception 'FX settlement exceeds invoice balance'; end if;
+  expected:=least(remaining_base,case when amount=remaining then remaining_base else round(amount*source_rate,2) end);
+  if public.jnum(p->>'appliedBase') is distinct from expected then raise exception 'incorrect carrying amount'; end if;
+  if not exists(select 1 from public.records where company_id=c and kind='accounts' and id='fxGain' and not deleted and data->>'type'='revenue')
+      or not exists(select 1 from public.records where company_id=c and kind='accounts' and id='fxLoss' and not deleted and data->>'type'='expense') then
+    raise exception 'FX accounts not configured';
+  end if;
+  return new;
+end $fx$;
+revoke execute on function public.guard_fx_settlement() from public,anon,authenticated;
+drop trigger if exists records_fx_settlement on public.records;
+create trigger records_fx_settlement before insert or update or delete on public.records for each row execute function public.guard_fx_settlement();
+
+-- ===================== اختيارية: خصوصية نقطة البيع =====================
+-- Requires upgraded clients; raw financial records are no longer readable by
+-- ordinary sales members. The projection preserves stock quantities, not costs.
+alter table public.company_write_controls add column if not exists private_sales boolean not null default false;
+
+create or replace function public.private_sales_name(c uuid) returns text
+language sql security definer stable set search_path=pg_catalog,public as $privacy$
+  select nullif(btrim(p.name),'')
+  from public.pos_requests p
+  where p.company_id=c and p.user_id=auth.uid() and p.approved
+    and exists(select 1 from public.members m where m.company_id=c and m.user_id=p.user_id)
+    and not exists(select 1 from public.pos_requests q join public.members m on m.company_id=q.company_id and m.user_id=q.user_id
+      where q.company_id=c and q.approved and q.user_id<>p.user_id and btrim(q.name)=btrim(p.name))
+    and not exists(select 1 from public.collectors x where x.company_id=c and x.user_id<>p.user_id and btrim(x.name)=btrim(p.name))
+$privacy$;
+revoke execute on function public.private_sales_name(uuid) from public,anon,authenticated;
+
+create or replace function public.set_sales_privacy(p_company uuid,p_enabled boolean) returns boolean
+language plpgsql security definer set search_path=pg_catalog,public as $privacy$
+begin
+  if not public.is_owner(p_company) or p_enabled is null then raise insufficient_privilege; end if;
+  if p_enabled and exists(
+    select 1 from public.members m join public.companies c on c.id=m.company_id
+    where m.company_id=p_company and m.user_id<>c.owner
+      and not exists(select 1 from public.collectors x where x.company_id=m.company_id and x.user_id=m.user_id)
+      and not exists(select 1 from public.pos_requests p where p.company_id=m.company_id and p.user_id=m.user_id and p.approved and nullif(btrim(p.name),'') is not null
+        and not exists(select 1 from public.pos_requests q join public.members z on z.company_id=q.company_id and z.user_id=q.user_id
+          where q.company_id=m.company_id and q.approved and q.user_id<>m.user_id and btrim(q.name)=btrim(p.name))
+        and not exists(select 1 from public.collectors x where x.company_id=m.company_id and x.user_id<>m.user_id and btrim(x.name)=btrim(p.name)))
+  ) then raise exception 'sales privacy requires unique approved identities for all ordinary representatives'; end if;
+  insert into public.company_write_controls(company_id,private_sales,changed_by)
+    values(p_company,p_enabled,auth.uid())
+  on conflict(company_id) do update set private_sales=excluded.private_sales,changed_by=excluded.changed_by,changed_at=clock_timestamp();
+  return p_enabled;
+end $privacy$;
+revoke execute on function public.set_sales_privacy(uuid,boolean) from public,anon;
+grant execute on function public.set_sales_privacy(uuid,boolean) to authenticated;
+
+create or replace function public.sales_privacy_mode(p_company uuid) returns jsonb
+language plpgsql security definer stable set search_path=pg_catalog,public as $privacy$
+declare active boolean; name text; rev text;
+begin
+  if not (public.is_owner(p_company) or public.is_member(p_company)) then raise insufficient_privilege; end if;
+  active:=not public.is_owner(p_company) and not exists(select 1 from public.collectors where company_id=p_company and user_id=auth.uid())
+    and exists(select 1 from public.company_write_controls where company_id=p_company and private_sales);
+  if not active then return jsonb_build_object('enabled',false); end if;
+  name:=public.private_sales_name(p_company);
+  if name is null then raise exception 'ambiguous or unapproved sales identity'; end if;
+  select coalesce(max(updated_at)::text,'')||':'||count(*)::text into rev from public.records where company_id=p_company;
+  return jsonb_build_object('enabled',true,'name',name,'revision',rev);
+end $privacy$;
+revoke execute on function public.sales_privacy_mode(uuid) from public,anon;
+grant execute on function public.sales_privacy_mode(uuid) to authenticated;
+
+-- Only the expressly approved representative may read their own writable records
+-- directly. The restricted endpoint is the only route to catalog/stock rows.
+create or replace function public.can_read(c uuid,k text,rid text,d jsonb) returns boolean
+language plpgsql security definer stable set search_path=pg_catalog,public as $privacy$
+declare me uuid:=auth.uid(); cn text; ca text[];
+begin
+  if exists(select 1 from public.companies where id=c and owner=me) then return true; end if;
+  if not exists(select 1 from public.members where company_id=c and user_id=me) then return false; end if;
+  select name,accounts into cn,ca from public.collectors where company_id=c and user_id=me;
+  if not found then
+    if not exists(select 1 from public.company_write_controls where company_id=c and private_sales) then return true; end if;
+    cn:=public.private_sales_name(c);
+    if cn is null then return false; end if;
+    return k='seq' or (k in ('invoices','vouchers') and d->>'rep'=cn
+      and not (d ?| array['costPosting','fxSettlement']));
+  end if;
+  if k in ('settings','seq') then return true; end if;
+  if d is null then return k in ('accounts','invoices','vouchers','entries'); end if;
+  if k='accounts' then return rid=any(ca) or d->>'group'='true' or d->>'repBox'=cn; end if;
+  if k='invoices' then return d->>'party'=any(ca); end if;
+  if k='vouchers' then return d->>'acc'=any(ca); end if;
+  if k='entries' then return jsonb_typeof(d->'lines')='array' and exists(select 1 from jsonb_array_elements(d->'lines') l where l->>'acc'=any(ca)); end if;
+  return false;
+end $privacy$;
+
+create or replace function public.pick_json(d jsonb,keys text[]) returns jsonb
+language sql immutable set search_path=pg_catalog as $privacy$
+  select coalesce(jsonb_object_agg(e.key,e.value),'{}'::jsonb) from jsonb_each(coalesce(d,'{}'::jsonb)) e where e.key=any(keys)
+$privacy$;
+revoke execute on function public.pick_json(jsonb,text[]) from public,anon,authenticated;
+
+create or replace function public.sales_private_page(p_company uuid,p_after_kind text default '',p_after_id text default '',p_limit integer default 500)
+returns table(kind text,id text,data jsonb,deleted boolean,updated_at timestamptz)
+language plpgsql security definer stable set search_path=pg_catalog,public as $privacy$
+declare me text; mode jsonb;
+begin
+  mode:=public.sales_privacy_mode(p_company);
+  if mode->>'enabled' is distinct from 'true' then raise insufficient_privilege; end if;
+  me:=mode->>'name';
+  return query
+  with recursive customers(aid) as (
+    select 'customers'::text
+    union
+    select r.id from public.records r join customers c on r.data->>'parent'=c.aid
+      where r.company_id=p_company and r.kind='accounts' and not r.deleted
+  ), rows as (
+    select r.kind,r.id,r.data,r.updated_at from public.records r
+      where r.company_id=p_company and not r.deleted and r.data is not null
+      and (r.kind,r.id)>(coalesce(p_after_kind,''),coalesce(p_after_id,''))
+      and (
+        r.kind in ('settings','seq','items','groups','invoices','transfers')
+        or (r.kind='accounts' and (r.data->>'group'='true' or r.id in(select aid from customers)
+          or r.data->>'repBox'=me or r.id='walkin'))
+        or (r.kind='vouchers' and (r.data->>'rep'=me or exists(select 1 from public.records i
+          where i.company_id=p_company and i.kind='invoices' and not i.deleted and i.data->>'rep'=me
+          and i.id=coalesce(r.data->>'inv',r.data->'fxSettlement'->>'invoiceId'))))
+      )
+      order by r.kind,r.id limit greatest(1,least(coalesce(p_limit,500),500))
+  )
+  select r.kind,r.id,
+    case r.kind
+      when 'settings' then public.pick_json(r.data,array['company','address','phone','currency','currencyName','currency2','currency2Name','rate','showOld','oldFactor','startDate','paperWidth','receiptFooter','receiptHeader','receiptStamp','receiptCp','logo','waAuto','waMode','waAutoDirect','printFast','cars'])
+      when 'seq' then r.data
+      when 'items' then public.pick_json(r.data,array['id','code','name','barcode','barcodes','aliases','unit','group','variants','vcodes','sellPrice','consumerPrice','openQty','minQty','hidden','sellAt'])||jsonb_build_object('id',r.id)
+      when 'groups' then public.pick_json(r.data,array['id','name','code','parent','hidden'])||jsonb_build_object('id',r.id)
+      when 'accounts' then public.pick_json(r.data,array['id','code','name','type','parent','group','sys','phone','address','aliases','repBox','walkin','hidden'])||jsonb_build_object('id',r.id)
+      when 'transfers' then public.pick_json(r.data,array['date','created','from','to','no'])||jsonb_build_object('id',r.id,'lines',coalesce((
+        select jsonb_agg(public.pick_json(x,array['item','qty']) order by n) from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)
+      ),'[]'::jsonb))
+      when 'invoices' then
+        case when r.data->>'rep'=me then public.pick_json(r.data,array['id','type','no','date','created','early','party','pay','cashAcc','cur','rate','discount','addition','addNote','note','rep','nl','previousNos','waReq','waSent','waSkip'])
+          ||jsonb_build_object('id',r.id,'lines',coalesce((select jsonb_agg(public.pick_json(x,array['item','qty','price','cp','vn']) order by n)
+            from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)),'[]'::jsonb))
+        else public.pick_json(r.data,array['type','date','created','early','rep'])
+          ||jsonb_build_object('id',r.id,'no',0,'party','','pay','cash','cashAcc','','cur','base','rate','','discount',0,'addition',0,'stockOnly',true,
+            'lines',coalesce((select jsonb_agg(public.pick_json(x,array['item','qty'])||jsonb_build_object('price',0) order by n)
+              from jsonb_array_elements(r.data->'lines') with ordinality as l(x,n)),'[]'::jsonb))
+        end
+      when 'vouchers' then public.pick_json(r.data,array['id','type','no','date','created','acc','cashAcc','amount','cur','rate','note','rep','inv','nl','previousNos','waReq','waSent','waSkip'])
+        ||jsonb_build_object('id',r.id)
+      else '{}'::jsonb
+    end,false,r.updated_at
+  from rows r order by r.kind,r.id;
+end $privacy$;
+revoke execute on function public.sales_private_page(uuid,text,text,integer) from public,anon;
+grant execute on function public.sales_private_page(uuid,text,text,integer) to authenticated;

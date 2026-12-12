@@ -14,7 +14,7 @@ V.invoices = (id, q, view) => {
   let tot = 0, totR = 0;
   const rows = list.map(i => {
     const n = invTotals(i).net, rs = invRest(i); tot += n * docRate(i); totR += rs;
-    return `<tr data-act="open" data-id="${esc(i.id)}" data-name="${esc(i.no + ' ' + accName(i.party))}"><td class="n">${esc(i.no)}<small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
+    return `<tr data-act="open" data-id="${esc(i.id)}" data-name="${esc([i.no, documentRef(i), ...documentNumberHistory(i), accName(i.party)].join(' '))}"><td class="n">${esc(i.no)}<small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
       <td>${esc(accName(i.party) || '—')}${waBadge(i)}${i.rep && !isSeller() ? `<br><small class="badge rep">مندوب: ${esc(i.rep)}</small>` : ''}</td><td>${i.pay === 'cash' ? 'نقدي' : 'آجل'}</td><td class="n">${fmt(n)} <small class="muted">${esc(docSym(i))}</small></td>${restCell(rs)}</tr>`;
   }).join('');
   const pq = pf ? '&pay=' + pf : '';
@@ -40,6 +40,7 @@ function invoiceHtml(inv) {
   }).join('');
   const cs = hasCp ? 6 : 5;
   return `<h3 class="ptitle">${INV_TYPES[inv.type]} رقم ${esc(inv.no)}${repTagH(inv)}</h3>
+    ${documentRef(inv) ? `<p class="muted">المرجع الثابت: <span dir="ltr">${esc(documentRef(inv))}</span>${documentNumberHistory(inv).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(inv).join("، "))}` : ""}</p>` : ""}
     <div class="pmeta"><span>التاريخ: ${esc(inv.date)}</span><span>${sideSale ? 'العميل' : 'المورد'}: ${esc(accName(inv.party) || 'نقدي')}</span><span>الدفع: ${inv.pay === 'cash' ? 'نقدي' : 'آجل'}</span><span>العملة: ${esc(docCurName(inv))}${inv.cur === 'fx' ? ` — سعر الصرف: ${fmt(inv.rate)}` : ''}</span></div>
     <table><thead><tr><th>#</th><th>المادة</th><th>الوحدة</th><th>الكمية</th><th>السعر</th>${hasCp ? '<th>سعر المستهلك</th>' : ''}<th>الإجمالي</th></tr></thead><tbody>${rows}</tbody>
     <tfoot><tr><td colspan="${cs}">الإجمالي</td><td>${fmt(t.gross)}</td></tr>${t.disc ? `<tr><td colspan="${cs}">الحسم</td><td>${fmt(t.disc)}${oldOn() ? `<br><small>بالقديم ${oldAmt(t.disc * docRate(inv))}</small>` : ''}</td></tr>` : ''}${t.add ? `<tr><td colspan="${cs}">إضافة${inv.addNote ? ' — ' + esc(inv.addNote) : ''}</td><td>${fmt(t.add)}</td></tr>` : ''}<tr><td colspan="${cs}">الصافي (${esc(sym)})</td><td>${fmt(t.net)}</td></tr>
@@ -97,6 +98,10 @@ V.invoice = (id, q, view) => {
   const orig = id === 'new' ? null : db.invoices.find(x => x.id === id);
   if (id !== 'new' && !orig) return go('#/invoices');
   const inv = orig ? clone(orig) : { id: null, type: INV_TYPES[q.type] ? q.type : 'sale', date: today(), pay: 'cash', cashAcc: isSeller() ? (myBox()?.id || '') : (cashAccounts()[0]?.id || ''), party: '', cur: 'base', rate: db.settings.rate || '', lines: [], discount: 0, note: '' };
+  const postingEnabled = !isSeller() && db.settings.freezeNewCosts === '1';
+  const returnLink = !isSeller() && ['saleReturn','purchaseReturn'].includes(inv.type) && (postingEnabled || !!orig?.returnOf);
+  const originalSales = () => db.invoices.filter(d=>d.type===(inv.type==='purchaseReturn'?'purchase':'sale') && d.id!==inv.id).slice().sort((a,b)=>b.date.localeCompare(a.date)||num(b.created)-num(a.created));
+  const returnOptions = () => [['','— مرتجع غير مربوط (الطريقة السابقة) —'],...originalSales().map(d=>[d.id,'رقم '+d.no+' — '+d.date+' — '+(accName(d.party)||'نقدي')])];
   // مسودة الفاتورة الجديدة: بتنحفظ أول بأول حتى ما يضيع شي إذا انسكّر البرنامج أو عمل تحديث
   // الفاتورة الجديدة إلها مسودة، والفاتورة المحفوظة إلها مسودة تعديلات لحالها
   const DRAFT = orig ? 'daftar_draft_edit_' + orig.id : 'daftar_draft_' + inv.type;
@@ -160,6 +165,7 @@ V.invoice = (id, q, view) => {
   view.innerHTML = '<div class="pos-lay"><div class="pos-main">' + head(INV_TYPES[inv.type] + (orig ? ` رقم ${esc(orig.no)}${repTagH(orig)}` : ' جديدة' + (isSeller() ? ` — مندوب: ${esc(myRep())}` : '')),
     `${orig ? `<button class="btn wa" data-act="wa">واتساب</button><button class="btn" data-act="receipt">🧾 إيصال</button><button class="btn" data-act="print">🖨 طباعة</button><button class="btn red" data-act="del">حذف</button><a class="btn" href="#/invoices">رجوع</a>` : ''}`) + `
 
+  ${orig && documentRef(orig) ? `<p class="muted" style="overflow-wrap:anywhere">المرجع الثابت: <span dir="ltr">${esc(documentRef(orig))}</span>${documentNumberHistory(orig).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(orig).join("، "))}` : ""}</p>` : ""}
   ${orig && q.saved ? `<div class="saved-ok">✅ الفاتورة رقم ${esc(orig.no)} محفوظة — ${orig.lines.length} مادة، ${fmt(orig.lines.reduce((s, l) => s + num(l.qty), 0))} قطعة</div>` : ''}
   ${negN ? `<div class="draft-note">🛒 أُضيفت ${negN} مادة كميتها بالسالب، كل منها بالكمية الناقصة وبسعر الشراء، وبتاريخ ${esc(inv.date)} (قبل أول عملية بيع لها) ليكون الربح صحيحاً. اختر المورد وطريقة الدفع ثم اضغط حفظ.</div>` : ''}
   <div class="inv-count-d">القطع: <b id="cntPcs">0</b></div>
@@ -194,7 +200,10 @@ V.invoice = (id, q, view) => {
         ${isSeller() ? '' : `<button type="button" class="mini new-party" data-act="newParty">➕ ${sideSale ? 'زبون' : 'مورد'} جديد</button>`}</div>
       ${field({ k: 'cur', l: 'عملة الفاتورة', t: 'select', opts: curOpts() }, inv.cur)}
       <div id="rateWrap">${field({ k: 'rate', l: `سعر الصرف (${cur()} لكل 1 ${FX().sym})`, t: 'number' }, inv.rate)}</div>
+      ${returnLink ? field({k:'returnOf',l:'الفاتورة الأصلية (اختياري)',t:'select',opts:returnOptions(),full:1},inv.returnOf||'') : ''}
     </div>
+    ${orig && validCostPosting(orig) ? '<p class="ok">✓ تكلفة هذه الفاتورة مثبتة؛ لتصحيح القيم المالية استخدم مستنداً تصحيحياً بدلاً من تعديلها.</p>' : ''}
+    ${returnLink ? '<p class="muted">'+(inv.type==='purchaseReturn'?'مرتجع الشراء المرتبط يخرج المخزون بتكلفة المتوسط المرجح وقت المرتجع، والفرق عن قيمة المورد يُعالج ضمن تكلفة المبيعات.':'المرتجع المرتبط يعكس تكلفة المبيع الأصلية للكمية المرتجعة.')+' تأكد من المرتجعات السابقة غير المرتبطة قبل الحفظ.</p>' : ''}
     ${!items.length ? `<p class="bad">لا توجد مواد. <a href="#/items">أضف مواد أولاً</a>.</p>` : ''}
   </div>
   <div class="card">
@@ -812,8 +821,8 @@ V.invoice = (id, q, view) => {
     if (on) m.scrollTop = 0;
   };
   let savedAt = 0;
-  const doSave = (andNew, print, target) => {
-    if (Date.now() - savedAt < 2000) return; // منع الحفظ المكرر بكبستين ورا بعض
+  const doSave = async (andNew, print, target) => {
+    if (!canSaveDocument() || Date.now() - savedAt < 2000) return; // منع الحفظ المكرر بكبستين ورا بعض
     const lines = inv.lines.filter(l => l.item && num(l.qty) > 0).map(l => ({ item: l.item, qty: num(l.qty), price: num(l.price), cp: num(l.cp), ...(l.vn ? { vn: l.vn } : {}) }));
     if (!lines.length) return toast('أضف مادة واحدة على الأقل بكمية صحيحة', 1);
     const pay = val('pay'), party = val('party'), cashAcc = val('cashAcc');
@@ -890,14 +899,39 @@ V.invoice = (id, q, view) => {
         if (!confirm(`⚠️ ${isSeller() ? 'هذه الكمية أكثر مما معك في السيارة' : `هذه الكمية أكثر مما في سيارة ${cn}`}:\n${msg}\n\nهل تريد المتابعة؟`)) return;
       }
     }
-    // أسعار ناقصة ببطاقة المادة: منعبّيها بس بعد ما مرقت كل الفحوصات (إذا لغيت الحفظ ما بيتغيّر شي)
-    if (inv.type === 'sale') lines.forEach(l => { const it = db.items.find(x => x.id === l.item); if (it) fillPrices(it, toBase(l.price)); });
     const out = { ...inv, date: val('date'), pay, party, cashAcc: pay === 'cash' ? cashAcc : '', cur: inv.cur, rate: inv.cur === 'fx' ? rate() : '', discount: num(val('discount')), addition: num(val('addition')), addNote: val('addNote').trim(), note: val('note'), lines };
+    if (returnLink) {
+      const link = $('[name=returnOf]',view)?.value || '';
+      if (link) out.returnOf=link; else delete out.returnOf;
+    }
+    const fxLinked=orig && db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id);
+    const financiallyLinked=orig && (validCostPosting(orig) || fxLinked || db.invoices.some(d=>d.returnOf===orig.id));
+    if (financiallyLinked && costPostingKey(orig)!==costPostingKey(out))
+      return toast('التكلفة مثبتة: لا يمكن تغيير القيم المالية للفاتورة؛ استخدم مستنداً تصحيحياً',1);
+    if (fxLinked && r2(num(val('payment')))!==r2(db.vouchers.filter(v=>v.inv===orig.id).reduce((a,v)=>a+num(v.amount),0)))
+      return toast('هناك تسويات صرف مرتبطة؛ لا يمكن تغيير الدفعة الأصلية',1);
+    if (!orig) {
+      out.id=uid(); out.created=Date.now();
+      if (out.returnOf) {
+        try { out.costPosting=createLinkedReturnPosting(out); }
+        catch(e) { return toast(e.message,1); }
+      } else if (postingEnabled && out.type==='sale') {
+        out.costPosting=createSaleCostPosting(out) || undefined;
+        if (!out.costPosting && !confirm('تعذّر تثبيت تكلفة فعلية لهذه الفاتورة (مخزون ناقص أو تكلفة غير مؤكدة). هل تريد الحفظ بالطريقة التقديرية السابقة؟')) return;
+      }
+    } else if (out.returnOf && !validCostPosting(orig)) {
+      // Do not retrofit historical documents silently.
+      if (out.returnOf!==orig.returnOf) return toast('ربط التكلفة متاح للمرتجعات الجديدة فقط',1);
+    }
+    try { checkFrozenInventoryChange({...db,invoices:db.invoices.filter(x=>x.id!==out.id).concat(out)}); }
+    catch(e) { return toast(e.message,1); }
+    // أسعار ناقصة ببطاقة المادة: منعبّيها بعد اجتياز جميع الفحوصات.
+    if (inv.type==='sale') lines.forEach(l=>{const it=db.items.find(x=>x.id===l.item);if(it) fillPrices(it,toBase(l.price));});
     if (!orig) {
       // فواتير المندوب: معزولة بترقيم لحالها واسمه عليها
       if (isSeller()) out.rep = myRep();
       if (isSeller() && db.settings.waAuto === '1' && party && !isWalkin(party)) out.waReq = Date.now();
-      delete out.nl; out.id = uid(); Object.assign(out, newNo(out.type + (out.rep ? '@' + out.rep : ''))); out.created = Date.now(); db.invoices.push(out);
+      delete out.nl; Object.assign(out, newNo(out.type + (out.rep ? '@' + out.rep : ''))); db.invoices.push(out);
     }
     else {
       // منلاقي الفاتورة برقمها (id) مش بالكائن — حتى لو المزامنة جدّدتها بالخلفية ما يضيع الحفظ
@@ -907,19 +941,19 @@ V.invoice = (id, q, view) => {
     // الدفعة مع الفاتورة = سند قبض/دفع مربوط فيها
     const pv = pay === 'credit' && party ? r2(num(val('payment'))) : 0;
     const linked = db.vouchers.filter(v => v.inv === out.id);
-    if (pv > 0) {
+    if (!fxLinked && pv > 0) {
       const vt = ['sale', 'purchaseReturn'].includes(out.type) ? 'receipt' : 'payment';
       const o = { date: out.date, acc: party, amount: pv, note: `دفعة على ${INV_TYPES[out.type]} رقم ${out.no}`, cur: out.cur === 'fx' ? 'fx' : 'base', rate: out.cur === 'fx' ? out.rate : '' };
       if (linked[0]) Object.assign(linked[0], o, { type: vt });
       else db.vouchers.push({ id: uid(), type: vt, ...newNo(vt + (out.rep ? '@' + out.rep : '')), cashAcc: (isSeller() ? myBox()?.id : null) || cashAccounts()[0]?.id || 'cash', created: Date.now() + 1, inv: out.id, ...(out.rep ? { rep: out.rep } : {}), ...o });
     }
     const keep = pv > 0 ? linked[0] : null;
-    if (linked.some(v => v !== keep)) db.vouchers = db.vouchers.filter(v => v.inv !== out.id || v === keep);
+    if (!fxLinked && linked.some(v => v !== keep)) db.vouchers = db.vouchers.filter(v => v.inv !== out.id || v === keep);
     savedAt = Date.now();
-    dropDraft();
     // سعر المستهلك ثابت للكل: أي تعديل عليه بالفاتورة بينحفظ ببطاقة المادة
     lines.forEach(l => { const it = db.items.find(x => x.id === l.item); if (it && num(l.cp)) { const b = r2(num(l.cp) * docRate(out)); if (b !== num(it.consumerPrice)) it.consumerPrice = b; } });
-    save(); navigator.vibrate?.([60, 40, 60]); toast(`✅ انحفظت الفاتورة رقم ${out.no} — ${lines.length} مادة`);
+    if (!(await saveConfirmed())) return;
+    dropDraft(); navigator.vibrate?.([60, 40, 60]); toast(`✅ انحفظت الفاتورة رقم ${out.no} — ${lines.length} مادة`);
     // حفظ وطباعة ← منرجع عالرئيسية | حفظ / حفظ التعديلات ← منضل بنفس الفاتورة وبنفس المكان
     leaveGuard = null;
     if (target) go(target);
@@ -1022,7 +1056,7 @@ V.invoice = (id, q, view) => {
     print: () => printDoc(invoiceHtml(orig)),
     wa: () => (isSeller() ? repWaAsk('invoices', orig) : waSendDoc('invoices', orig)),
     receipt: () => window.Receipt && Receipt.open(orig),
-    del: () => { if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); save(); toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
+    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id) || db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; const remaining=db.invoices.filter(x=>x.id!==orig.id); try { checkFrozenInventoryChange({...db,invoices:remaining}); } catch(e) { return toast(e.message,1); } db.invoices = remaining; db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
   });
   // ما في طلعة من الفاتورة إلا بالحفظ أو الحذف (أو التراجع عن التعديلات على فاتورة محفوظة)
   leaveGuard = {

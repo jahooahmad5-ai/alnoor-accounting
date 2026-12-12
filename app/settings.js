@@ -16,6 +16,8 @@ V.settings = (id, q, view) => {
       { k: 'showOld', l: 'إظهار المبالغ بالعملة القديمة أيضاً (قبل حذف الصفرين)', t: 'select', opts: [['1', 'نعم'], ['0', 'لا']] },
       { k: 'oldFactor', l: 'كل ليرة جديدة = كم ليرة قديمة', t: 'number' },
       { k: 'startDate', l: 'تاريخ بداية الفترة المحاسبية', t: 'date', req: 1 },
+      { k: 'realizedFx', l: 'تجريبي — فروقات الصرف عند تسديد فاتورة مرتبطة', t: 'select', opts: [['0', 'متوقف (لا تغيير على الحسابات)'], ['1', 'تفعيل للسندات الجديدة فقط']] },
+      { k: 'freezeNewCosts', l: 'تجريبي — تثبيت كلفة فواتير المبيع الجديدة للمدير', t: 'select', opts: [['0', 'متوقف (لا تغيير على الحسابات)'], ['1', 'تفعيل للفواتير الجديدة فقط بعد التحقق من توافق الأجهزة']] },
       { k: 'paperWidth', l: 'عرض ورق الطابعة الحرارية', t: 'select', opts: [['80', '80 مم (3 إنش)'], ['58', '58 مم (2 إنش)']] },
       { k: 'waMode', l: '🟢 إرسال الفاتورة والسند على واتساب', t: 'select', opts: [['text', '✉️ نص (يُرسل مباشرة إلى رقم الزبون)'], ['img', '🖼 صورة (تُفتح محادثة الزبون مباشرة — الصق الصورة وأرسلها)'], ['pdf', '📄 PDF (ملف بجودة كاملة يفتحه الزبون)']] },
       { k: 'waAutoDirect', l: '📲 الزبون الذي له رقم في بطاقته', t: 'select', opts: [['1', '⚡ أرسل عبر واتساب مباشرة إلى رقمه (دون سؤال)'], ['0', 'اسألني أول مرة لكل زبون']] },
@@ -45,6 +47,13 @@ V.settings = (id, q, view) => {
     <div id="cloudBk"></div>
     <div id="autoBk"></div>
   </div>
+  <div class="card"><h3>أرشيف الفترة المحاسبية</h3>
+    <p class="muted">تنزيل صورة ثابتة للقيود والأرصدة وكميات المخزون حتى تاريخ محدد. لا يقفل الفترة ولا يستبدل البيانات، والتكاليف التقديرية مبيّنة فيه. احفظ الملف بمكان آمن.</p>
+    <div class="acts"><input type="date" id="periodThrough" value="${today()}" max="${today()}" aria-label="نهاية الفترة"><button type="button" class="btn" data-act="periodExport">⬇️ تنزيل أرشيف الفترة</button>
+    <label class="btn">مقارنة بأرشيف محفوظ<input type="file" id="periodCompare" accept=".json,application/json" hidden></label></div>
+    <p class="muted">المقارنة للقراءة فقط، ولا تستعيد البيانات أو تقفل الفترة. اختر أرشيفاً موثوقاً لنفس المنشأة؛ تطابق الاسم والعملة لا يثبت هوية المنشأة.</p>
+    <p id="periodCompareResult" role="status"></p>
+  </div>
   <div class="card"><h3>أخرى</h3>
     <div class="acts"><button class="btn red" data-act="reset">🗑 مسح كل البيانات</button></div>
     <div id="storeUse" class="store-use"></div>
@@ -70,16 +79,35 @@ V.settings = (id, q, view) => {
     };
     im.src = u;
   };
+  $('#periodCompare', view).onchange = async e => {
+    const f=e.target.files[0], result=$('#periodCompareResult',view);
+    e.target.value='';
+    if(!f) return;
+    if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending)) {
+      result.textContent='أكمل المزامنة أولاً قبل مقارنة الأرشيف'; return;
+    }
+    try {
+      const raw=JSON.parse(await f.text());
+      if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending))
+        throw new Error('أكمل المزامنة أولاً قبل مقارنة الأرشيف');
+      const r=comparePeriodArchive(raw);
+      result.textContent=(r.match?'الحقول المقارنة متطابقة':'اختلافات تحتاج مراجعة: '+r.differences.join('، '))+
+        ' | حتى '+r.through+' | عدد الحقول المقارنة: '+r.comparedFields+
+        ' | مشكلات التدقيق الحالية: '+r.currentIssueCount+' | تكاليف تقديرية: '+r.currentEstimateCount+
+        ' | هذه ليست شهادة إقفال أو تحققاً من هوية الملف.';
+    } catch(err) { result.textContent='تعذرت المقارنة: '+(err.message||'ملف غير صالح'); }
+  };
   $('#imp', view).onchange = e => {
     const f = e.target.files[0]; if (!f) return;
     const r = new FileReader();
-    r.onload = () => {
+    r.onload = async () => {
       try {
         const d = JSON.parse(r.result);
-        if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) throw 0;
+        if (!validBackup(d)) throw 0;
         if (!confirm('سيتم استبدال كل البيانات الحالية بالنسخة المختارة. متابعة؟')) return;
-        snapshotPre();
-        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save(); toast('تمت الاستعادة'); go('#/');
+        if (!canSaveDocument() || !(await snapshotPre())) return;
+        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
+        if (await saveConfirmed()) { toast('تمت الاستعادة'); go('#/'); }
       } catch (err) { toast('الملف غير صالح', 1); }
     };
     r.readAsText(f);
@@ -87,6 +115,20 @@ V.settings = (id, q, view) => {
   onAct(view, {
     noLogo: () => { db.settings.logo = ''; save(); route(); },
     posqr: () => posQR(),
+    periodExport: () => {
+      if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending))
+        return toast('أكمل المزامنة أولاً قبل إعداد أرشيف الفترة',1);
+      try {
+        const archive=periodLedgerSnapshot($('#periodThrough',view).value);
+        if(archive.issues.length || archive.estimated.length) {
+          if(!confirm('الأرشيف يحتوي '+archive.issues.length+' مشكلة تدقيق و'+archive.estimated.length+' حركة بتكلفة تقديرية. هذه نسخة للمراجعة وليست إقفالاً نهائياً. تنزيل؟')) return;
+        }
+        const blob=new Blob([JSON.stringify(archive,null,2)],{type:'application/json'});
+        const a=document.createElement('a'),url=URL.createObjectURL(blob);
+        a.href=url;a.download='alnoor-period-review-'+archive.through+'.json';
+        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      } catch(e) { toast(e.message,1); }
+    },
     export: () => {
       const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `daftar-backup-${today()}.json`;
@@ -96,8 +138,8 @@ V.settings = (id, q, view) => {
       const cloud = !!(window.Cloud && Cloud.info().company);
       if (!confirm('مسح كل البيانات نهائياً؟' + (cloud ? '\n\n⚠️ أنت متصل بالسحابة: ستُحذف بيانات الشركة من السحابة ومن كل الأجهزة (وجهاز المندوب)!' : ''))) return;
       if (prompt('اكتب كلمة: مسح') !== 'مسح') return;
-      await snapshotPre();
-      db = seed(); save(); toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/');
+      if (!canSaveDocument() || !(await snapshotPre())) return;
+      db = seed(); if (await saveConfirmed()) { toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/'); }
     },
   });
 };
@@ -175,8 +217,14 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   // عند وصول نسخة جديدة: إعادة تحميل الصفحة مرة واحدة لتظهر التحديثات
   let reloaded = false; const hadCtrl = !!navigator.serviceWorker.controller;
   // ما منعمل إعادة تحميل وإنت عم تكتب فاتورة أو قيد — منستنى لتطلع منها
-  const busyNow = () => /^#\/(invoice|entry)\//.test(location.hash) || $('#dlg').open;
-  const doReload = () => { if (reloaded) return; if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true }); reloaded = true; location.reload(); };
+  const busyNow = () => window.__savingDocument || /^#\/(invoice|entry|voucher)\//.test(location.hash) || $('#dlg').open;
+  const doReload = async () => {
+    if (reloaded) return;
+    if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true });
+    if (window.Store && (await Store.flush()) === false) return;
+    if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true });
+    reloaded = true; location.reload();
+  };
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadCtrl) return; doReload(); });
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});

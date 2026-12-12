@@ -12,9 +12,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: مقارنة المحرك المحاسبي بالإصدار الأصلي
+        run: node tests/legacy-compatibility.js
+      - name: ALN-006 accounting regression
+        run: node tests/aln006-accounting.js
+      - name: ALN-007 session regression
+        run: node tests/aln007-session.js
       - name: تنزيل Playwright و Chromium
         run: |
           npm install --no-save --no-package-lock playwright@1.49.1

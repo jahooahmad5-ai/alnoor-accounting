@@ -1,0 +1,94 @@
+'use strict';
+// ALN-003 — synthetic fixtures only; helper intercepts Supabase requests.
+const assert = require('node:assert/strict');
+const { page, OWNER } = require('./helpers');
+
+// A signed-out session is intentionally locked by needLogin(). Use the same
+// synthetic owner and fake API as the existing cloud tests, never production.
+// The mock origin also ensures the real configured Supabase project is not used.
+const ownerPage = async base => {
+  const p = await page(base, {
+    cloud: {...OWNER, url:'https://aln003-qa.supabase.co', key:'synthetic-test-key'},
+    device:{serviceWorkers:'block'}
+  });
+  try {
+    await p.waitForFunction(() => Cloud.info().owner && !needLogin() && booted, null, {timeout:10000});
+    return p;
+  } catch (e) { await p.context().close(); throw e; }
+};
+const settings = async p => {
+  await p.go('#/settings');
+  await p.locator('#imp').waitFor({state:'attached',timeout:5000});
+  assert.equal(await p.evaluate(() => Cloud.info().owner && !needLogin() && Store.info().idb), true);
+};
+
+const upload = (p, data) => p.locator('#imp').setInputFiles({
+  name: 'synthetic-backup.json', mimeType: 'application/json',
+  buffer: Buffer.from(JSON.stringify(data))
+});
+const sample = async p => p.evaluate(() => {
+  const d = seed();
+  d.settings.company = 'ALN-003 synthetic fixture';
+  d.settings.startDate = '2026-01-01';
+  d.accounts.push({id:'qa-customer',code:'112999',name:'QA customer',type:'asset',parent:'customers',group:false});
+  d.items.push({id:'qa-item',name:'QA item',openQty:10,openCost:10,buyPrice:10,sellPrice:30});
+  d.invoices.push({id:'qa-invoice',type:'sale',no:1,date:'2026-02-01',created:1,pay:'credit',party:'qa-customer',cashAcc:'cash',cur:'base',discount:0,addition:0,lines:[{item:'qa-item',qty:2,price:30}]});
+  d.vouchers.push({id:'qa-receipt',type:'receipt',no:1,date:'2026-02-02',created:2,acc:'qa-customer',cashAcc:'cash',amount:10,cur:'base'});
+  d.seq.sale = 1;
+  return d;
+});
+const snapshot = () => ({
+  db:JSON.parse(JSON.stringify(db)), roll:rollAll(), stock:engine().stock,
+  journal:engine().entries, totals:sums()
+});
+const invalid = [
+  ['incomplete collections', () => ({accounts:[],invoices:[]})],
+  ['null invoice record', d => ({...d,invoices:[null]})],
+  ['missing invoice lines', d => {delete d.invoices[0].lines;return d;}],
+  ['empty invoice lines', d => {d.invoices[0].lines=[];return d;}],
+  ['invalid invoice line', d => {d.invoices[0].lines=[{}];return d;}],
+];
+module.exports = [
+  ...invalid.map(([name,mutate]) => ({
+    name:'ALN-003: rejects '+name+' through file restore, preserving live and stored data',
+    fn:async base=>{
+      const p=await ownerPage(base);
+      try {
+        const fixture=await sample(p);
+        await p.evaluate(async d=>{db=d;if(!(await save())||!(await Store.flush()))throw new Error('fixture save failed');},fixture);
+        const before=await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+        await settings(p);
+        await upload(p,mutate(JSON.parse(JSON.stringify(fixture))));
+        await p.waitForFunction(()=>document.getElementById('toast').textContent === 'الملف غير صالح');
+        const after=await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+        assert.deepEqual(after,before);
+        assert.deepEqual(p.errors,[]);
+      } finally {await p.context().close();}
+    }
+  })),
+  {
+    name:'ALN-003: complete file restores invoices, vouchers, balances and stock after reload; rescue copy retains newer data',
+    fn:async base=>{
+      const p=await ownerPage(base);
+      try {
+        const fixture=await sample(p);
+        await p.evaluate(async d=>{db=d;if(!(await save())||!(await Store.flush()))throw new Error('fixture save failed');},fixture);
+        const expected=await p.evaluate(snapshot);
+        assert.equal(expected.stock['qa-item'].qty,8);
+        await p.evaluate(async()=>{db.invoices=[];db.vouchers=[];db.settings.company='QA later state';if(!(await save())||!(await Store.flush()))throw new Error('later state save failed');});
+        const later=await p.evaluate(()=>JSON.parse(JSON.stringify(db)));
+        await settings(p);
+        await upload(p,fixture);
+        await p.waitForFunction(()=>db.invoices.some(i=>i.id==='qa-invoice')&&!window.__savingDocument&&location.hash==='#/');
+        assert.deepEqual(await p.evaluate(snapshot),expected);
+        const saved=await p.evaluate(async()=>({disk:JSON.parse(await Store.get('daftar-db-v1')),rescue:JSON.parse(await Store.get('bak:pre')).db}));
+        assert.deepEqual(saved.disk,expected.db);
+        assert.deepEqual(saved.rescue,later);
+        await p.reload();
+        await p.waitForFunction(()=>typeof db!=='undefined'&&typeof booted!=='undefined'&&booted&&window.Cloud&&Cloud.info().owner&&db.invoices.some(i=>i.id==='qa-invoice'));
+        assert.deepEqual(await p.evaluate(snapshot),expected);
+        assert.deepEqual(p.errors,[]);
+      } finally {await p.context().close();}
+    }
+  }
+];

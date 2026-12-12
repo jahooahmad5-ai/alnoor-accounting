@@ -1,0 +1,91 @@
+name: ALN-005 build isolated QA package
+on:
+  push:
+    branches:
+      - hardening/phase-1
+    paths:
+      - .github/workflows/aln005-qa-package.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'aefca37b84e1b4389bebb133efc99840d31c4384'
+          persist-credentials: false
+      - name: Build and verify static archive, no deployment
+        run: |
+          python3 - <<'PY'
+          import ast, json, re, subprocess, zipfile
+          from pathlib import PurePosixPath
+          PIN = 'aefca37b84e1b4389bebb133efc99840d31c4384'
+          API = 'https://uyyrbeyqbasxtctedgvd.supabase.co'
+          KEY = "sb_publishable_fiIqlAIE77JvvXpovRtXzw_E_j8Mvnl"
+          ORIGIN = 'https://aln005-alnoor-uyyrbeyq.pages.dev'
+          WORKER = 'alnoor-qa-uyyrbeyq'
+          HOST_RE = r'^alnoor-qa-uyyrbeyq\.[a-z0-9-]+\.workers\.dev$'
+          def require(ok, msg):
+              if not ok: raise RuntimeError(msg)
+          def read(path):
+              return subprocess.check_output(['git','show',PIN+':'+path])
+          require(subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()==PIN,'Wrong pinned source')
+          old=read('config.js').decode()
+          urls=re.findall(r'https://[a-z0-9-]+\.supabase\.co',old)
+          keys=re.findall(r"\bkey\s*:\s*['\"]([^'\"]+)['\"]",old)
+          require(len(set(urls))==1 and len(keys)==1,'Unknown original config')
+          require(API not in urls and KEY not in keys and KEY.startswith('sb_publishable_'),'Unsafe QA configuration')
+          sw=read('sw.js').decode()
+          m=re.search(r'const FILES\s*=\s*(\[[^;]+\]);',sw)
+          require(m is not None,'Missing offline assets')
+          paths=ast.literal_eval(m.group(1))
+          files={}
+          for p in sorted(set(paths+['index.html','sw.js','manifest.json','config.js','cloud.js'])):
+              if p=='./': continue
+              pp=PurePosixPath(p)
+              require(not pp.is_absolute() and '..' not in pp.parts and '\\' not in p and not p.startswith('.'),'Unsafe asset')
+              require(pp.suffix.lower() in {'.js','.html','.css','.woff2','.png','.ico','.json'},'Unexpected asset '+p)
+              files[p]=read(p)
+          files['config.js']=('// ALN-005 synthetic QA only\nwindow.DAFTAR_CLOUD = Object.freeze('+json.dumps({'url':API,'key':KEY})+');\n').encode()
+          cloud=files['cloud.js'].decode()
+          cloud,n=re.subn(r'(?m)^  const cfg = \(\) => \{[^\n]+\};$','  const cfg = () => ({ ...window.DAFTAR_CLOUD });',cloud)
+          require(n==1,'Unknown cloud configuration')
+          files['cloud.js']=cloud.encode()
+          html=files['index.html'].decode()
+          boot=re.search(r'(<script src="config\.js"></script>\s*<script src="store\.js[^"\n]*"></script>\s*<script>Store\.start\([\s\S]*?</script>)',html)
+          require(boot is not None and len(re.findall(r'<script\b',html,re.I))==3,'Unknown boot structure')
+          raw=json.dumps(boot.group(1)).replace('<',r'\u003c')
+          require(re.fullmatch(HOST_RE,WORKER+'.example.workers.dev') is not None,'QA Worker gate invalid')
+          require(re.fullmatch(HOST_RE,'alnoor-accounting.example.workers.dev') is None,'Production Worker gate invalid')
+          gate='<script>if(location.protocol==="https:" && (location.origin === '+json.dumps(ORIGIN)+' || new RegExp('+json.dumps(HOST_RE)+').test(location.hostname))) {document.write('+raw+');} else {document.body.innerHTML="<h1>ALN-005 — wrong test origin. App blocked.</h1>";}</script>'
+          html=html[:boot.start()]+gate+html[boot.end():]
+          csp="connect-src 'self' "+API+"; object-src 'none'; base-uri 'self'; form-action 'self'"
+          html,n=re.subn(r'<head\s*>',lambda m:m.group(0)+'\n<meta http-equiv="Content-Security-Policy" content="'+csp+'">',html,count=1,flags=re.I)
+          require(n==1,'Missing head')
+          html=re.sub(r'<title>[^<]*</title>','<title>ALN-005 — النور | اختبار فقط</title>',html,count=1)
+          html=re.sub(r'<body([^>]*)>',lambda m:m.group(0)+'\n<div style="background:#fff3cd;color:#653d00;text-align:center;padding:4px;font-size:12px">ALN-005 — اختبار فقط | لا تدخل بيانات حقيقية</div>',html,count=1,flags=re.I)
+          files['index.html']=html.encode()
+          manifest=json.loads(files['manifest.json']); manifest.update(name='النور — اختبار ALN-005',short_name='النور QA')
+          files['manifest.json']=json.dumps(manifest,ensure_ascii=False,indent=2).encode()
+          files['_headers']=('/*\n  Content-Security-Policy: '+csp+'\n  X-Robots-Tag: noindex, nofollow\n').encode()
+          files['qa-build.json']=json.dumps({'source_sha':PIN,'qa_origin':ORIGIN,'qa_worker_name':WORKER,'qa_worker_host_pattern':HOST_RE,'qa_api':API,'purpose':'synthetic data only; no production'},indent=2).encode()
+          for path,data in files.items():
+              require(all(v.encode() not in data for v in urls+keys),'Original endpoint/key found in '+path)
+          with zipfile.ZipFile('aln005-static.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for path,data in sorted(files.items()): z.writestr(path,data)
+          with zipfile.ZipFile('aln005-static.zip') as z:
+              require(z.testzip() is None,'Corrupt archive')
+              require(set(z.namelist())==set(files),'Missing assets')
+          print('ALN-005 package built:',len(files),'assets; pinned SHA:',PIN)
+          print('QA origin:',ORIGIN,'QA Worker name:',WORKER,'QA API:',API)
+          print('Original URL and key absent from all files; no deployment performed.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALN-005-static-site
+          path: aln005-static.zip
+          if-no-files-found: error
+          retention-days: 7
