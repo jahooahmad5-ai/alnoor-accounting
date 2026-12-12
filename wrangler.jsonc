@@ -5,6 +5,6 @@
   "preview_urls": false,
   "assets": {
     "directory": "./dist-qa",
-    "html_handling": "none"
+    "html_handling": "auto-trailing-slash"
   }
 }
