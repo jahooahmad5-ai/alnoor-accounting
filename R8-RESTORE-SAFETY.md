@@ -29,3 +29,9 @@ CI at 544168a: 214 browser tests passed, zero failed; database suite passed. New
 - Rollback of the fence: `drop trigger records_restore_fence on public.records;`
 - Client: stale-generation queues are quarantined on the device and never auto-uploaded.
 - Not verified: end to end against a hosted or PostgREST server, real phones, concurrent writes during a restore, the ALN-015 write gate. Companies, backups and other tables are not fenced. No server-side re-authentication beyond owner + typed company name.
+
+## R8.4 — v7.65 verified restore UI (development only)
+- Apply R8.3 and R8.4 migrations in isolated QA only after a compatible QA frontend is available; never activate R8.3 alone as a live restore path. R8.4 revokes the raw restore RPC from API users. Local/file and old client-created cloud backups remain downloadable but cannot replace a linked ledger.
+- Owners can manually capture a server-origin snapshot after successful synchronization, list snapshots and restore one by its server ID. No caller-supplied ledger is sent. A request UUID is stored per company/user before sending; an uncertain result blocks normal sync until the same request is retried. The response is followed by generation reconciliation and synchronization, not relabeling queued changes.
+- Verified snapshots are of committed server data, not a guarantee of all offline records or complete semantic accounting validation. Existing backups are not automatically promoted; automatic verified daily captures and retention/recovery UX remain to be designed. Existing pre-restore archives remain server-side.
+- Release HOLD: exercise actual PostgREST with R8.3+R8.4, full accounting validation, simultaneous write/restore and rollback, all write paths, real old/new devices, tenant isolation, and lost response/reload. No hosted database changes or deployment authorized.

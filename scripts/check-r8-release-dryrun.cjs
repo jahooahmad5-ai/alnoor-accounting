@@ -6,14 +6,14 @@ const path=require('node:path');
 const vm=require('node:vm');
 const out=path.join(__dirname,'..','dist-r8-release-dryrun');
 const manifest=JSON.parse(fs.readFileSync(path.join(out,'release-build.json'),'utf8'));
-assert.equal(manifest.revision,'R8.3-REHEARSAL');
+assert.equal(manifest.revision,'R8.4-REHEARSAL');
 assert.equal(manifest.deployable,false);
 assert.equal(manifest.origin,'https://r8-release.invalid');
 assert.equal(manifest.api,'https://celjgwkqdyohlgndzwlz.supabase.co');
 assert.ok(!fs.existsSync(path.join(out,'tests')));
 assert.ok(!fs.readdirSync(out).some(f=>f.endsWith('.sql')));
 const html=fs.readFileSync(path.join(out,'index.html'),'utf8');
-assert.match(html,/r8-release-dryrun-r83/);
+assert.match(html,/r8-release-dryrun-r84/);
 assert.match(html,/حزمة تحضير R8/);
 assert.match(html,/Content-Security-Policy/);
 const sw=fs.readFileSync(path.join(out,'sw.js'),'utf8');
@@ -46,7 +46,7 @@ async function testWorker(source, scope, expected, old, routes, required) {
   }
 }
 async function run(){
- await testWorker(sw,'/','daftar-r8-release-dryrun-r83','daftar-v208',
+ await testWorker(sw,'/','daftar-r8-release-dryrun-r84','daftar-v208',
  [['/','/'],['/index.html','/'],['/index.html?x=1','/'],['/print/','/print/'],['/print/index.html','/print/'],['/print/?x=1','/print/'],['/unknown',null]],
  ['print/','print/sw.js','print/manifest.json','print/icon.svg','print/icon-192.png','print/icon-512.png']);
  await testWorker(printSw,'/print/','quickprint-v-r8-release-dryrun','quickprint-v4',
