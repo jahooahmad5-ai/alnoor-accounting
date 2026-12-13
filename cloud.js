@@ -925,7 +925,7 @@ const Cloud = (() => {
     toast('✓ أهلاً — هذا جهاز المدير، عاد البرنامج كاملاً');
   }
   async function openCompany(c) {
-    if (pending() && st.company && st.company !== c.id) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
+    if (pending() && st.company) throw new Error('توجد عمليات لم تُرفع — لا يمكن إعادة فتح الشركة أو تبديلها قبل حفظها');
     const backup = db;
     Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false });
     db = { ...seed(), accounts: [], items: [], groups: [], invoices: [], vouchers: [], entries: [], seq: {} };
