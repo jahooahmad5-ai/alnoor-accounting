@@ -17,3 +17,13 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/review-production-package.cjs
+        env:
+          ALNOOR_RETAIN_REVIEW: '1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: commercial-reviewed-assets-NOT-AUTHORIZED-FOR-DEPLOY
+          path: |
+            commercial-reviewed-assets/
+            commercial-review-evidence.json
+          if-no-files-found: error
+          retention-days: 7

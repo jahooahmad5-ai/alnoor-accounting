@@ -90,4 +90,17 @@ try{
  for(const f of ['app.js','cloud.js','store.js','config.js','supabase.sql','wrangler.jsonc'])assert.ok(!fs.existsSync(path.join(out,f)),'unexpected root asset '+f);
  console.log('PASS production-target package review: '+Object.keys(m.assets).length+' manifest paths, '+scripts.length+' scripts, origin/API guards, no QA endpoints, no SQL or credentials beyond pinned public key. Output deleted; deployment remains disabled.');
  console.log('Release ID: '+m.id);
+ if(process.env.ALNOOR_RETAIN_REVIEW==='1'){
+   const dest=path.join(root,'commercial-reviewed-assets');
+   assert.ok(!fs.existsSync(dest),'Review destination must not exist');
+   fs.cpSync(out,dest,{recursive:true,errorOnExist:true,force:false});
+   // Record provenance separately from the static asset directory. No Wrangler config,
+   // database SQL, private key or deploy command is included.
+   fs.writeFileSync(path.join(root,'commercial-review-evidence.json'),JSON.stringify({
+     commit:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),
+     releaseId:m.id,origin,api,worker,manifestPaths:Object.keys(m.assets).length,
+     bootstrapScripts:scripts.length,authorization:'REVIEW ONLY; DO NOT DEPLOY'
+   },null,2));
+   console.log('Retained reviewed static assets for controlled review only.');
+ }
 }finally{fs.rmSync(tmp,{recursive:true,force:true});}

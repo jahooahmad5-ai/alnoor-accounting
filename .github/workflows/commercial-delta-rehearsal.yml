@@ -141,6 +141,56 @@ jobs:
           extended_snapshot r8_recovery > /tmp/r8-restored-full.txt
           diff -u /tmp/r8-post-full.txt /tmp/r8-restored-full.txt
           echo 'PASS 6: actual PostgreSQL dump and restore retains newer sales and verified snapshot'
+          # Recovery of identity references, membership and RLS in the synthetic database.
+          # The mocked auth.uid is NOT a hosted GoTrue login or token test.
+          recovery_identity() {
+            for table in auth.users public.app_admins public.backups public.collectors public.companies public.counters public.members public.pos_requests public.records public.rejected_edits; do
+              psql -X -v ON_ERROR_STOP=1 -At -d "$1" -c "select '$table:'||coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text)::text,'[]') from $table t"
+            done
+          }
+          recovery_identity r8_candidate > /tmp/identity-before
+          recovery_identity r8_recovery > /tmp/identity-after
+          cmp /tmp/identity-before /tmp/identity-after
+          privileges r8_candidate > /tmp/recovery-acl-before
+          privileges r8_recovery > /tmp/recovery-acl-after
+          cmp /tmp/recovery-acl-before /tmp/recovery-acl-after
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_recovery <<'SQL'
+          do $
+          begin
+            if exists(select 1 from public.companies c left join auth.users u on u.id=c.owner where u.id is null)
+            or exists(select 1 from public.members m left join auth.users u on u.id=m.user_id where u.id is null)
+            then raise exception 'FAIL restored identity references';end if;
+          end $;
+          set role authenticated;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000a',false);
+          do $
+          begin
+            if not exists(select 1 from public.records where company_id='11111111-1111-1111-1111-111111111111' and id='new-sale')
+            or exists(select 1 from public.records where company_id='22222222-2222-2222-2222-222222222222')
+            then raise exception 'FAIL restored owner isolation';end if;
+          end $;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000b',false);
+          do $
+          begin
+            if not exists(select 1 from public.records where company_id='11111111-1111-1111-1111-111111111111' and kind='items')
+            or exists(select 1 from public.records where company_id='22222222-2222-2222-2222-222222222222')
+            then raise exception 'FAIL restored representative isolation';end if;
+          end $;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000c',false);
+          do $
+          begin
+            if not exists(select 1 from public.records where company_id='22222222-2222-2222-2222-222222222222')
+            or exists(select 1 from public.records where company_id='11111111-1111-1111-1111-111111111111')
+            then raise exception 'FAIL restored second tenant isolation';end if;
+          end $;
+          reset role;
+          do $
+          begin
+            if has_table_privilege('anon','public.records','SELECT') or has_table_privilege('anon','public.records','INSERT')
+            then raise exception 'FAIL restored anonymous rights';end if;
+          end $;
+          SQL
+          echo 'PASS IDENTITY RECOVERY: synthetic auth IDs, nine public tables, shared ACLs and tenant RLS after actual dump/restore; hosted authentication NOT tested'
           psql -X -v ON_ERROR_STOP=1 -q -d r8_recovery <<'SQL'
           set role authenticated;
           select set_config('test.uid','00000000-0000-0000-0000-00000000000a',false);
