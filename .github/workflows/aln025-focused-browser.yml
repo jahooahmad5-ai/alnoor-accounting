@@ -1,0 +1,19 @@
+name: ALN-025 four browser regressions
+on:
+  push:
+    branches:
+      - qa/aln025-four-browser-regressions
+permissions:
+  contents: read
+jobs:
+  focused-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/run-aln025-focused.cjs
