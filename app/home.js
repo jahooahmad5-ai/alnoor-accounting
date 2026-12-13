@@ -121,7 +121,7 @@ function posTodayCard() {
   const rows = list.map(i => {
     const net = r2(invTotals(i).net * docRate(i)), added = invRest(i), paid = r2(net - added);
     S += net; P += paid; A += added;
-    return `<tr data-act="open" data-id="${esc(i.id)}"><td class="n">${esc(i.no)}</td><td>${esc(accName(i.party) || WALKIN_NAME)}${reps.size > 1 ? `<br><small class="badge rep">${esc(i.rep)}</small>` : ''}</td>
+    return `<tr data-act="open" data-id="${esc(i.id)}"><td class="n">${esc(i.stockOnly?'—':i.no)}<br><small>${esc(documentSeries(i))}</small></td><td>${esc(accName(i.party) || WALKIN_NAME)}${reps.size > 1 ? `<br><small class="badge rep">${esc(i.rep)}</small>` : ''}</td>
       <td class="n">${fmt(net)}</td><td class="n">${fmt(paid)}</td>${restCell(added)}</tr>`;
   }).join('');
   const C = esc(cur());
@@ -423,7 +423,7 @@ V.home = (id, q, view) => {
   ${posTodayCard()}
   <div class="cols2 home-cols">
     <div class="card"><div class="card-h"><h3>${ico('receipt')} آخر الفواتير${db.invoices.some(i => i.rep) ? ' (من جهازك)' : ''}</h3><a class="mini" href="#/invoices">كل الفواتير ←</a></div>${table(['الرقم', 'النوع', 'التاريخ', 'الطرف', 'الصافي', 'أُضيف إلى الحساب'],
-      recent.map(i => `<tr data-act="open" data-id="${esc(i.id)}"><td>${esc(i.no)}</td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type]}</span></td><td class="n">${esc(i.date)}</td><td>${esc(accName(i.party) || 'نقدي')}</td><td class="n">${fmt(invTotals(i).net)} <small class="muted">${esc(docSym(i))}</small></td>${restCell(invRest(i))}</tr>`).join(''), '', 'inv-mini home-inv')}</div>
+      recent.map(i => `<tr data-act="open" data-id="${esc(i.id)}"><td>${esc(i.stockOnly?'—':i.no)}<br><small>${esc(documentSeries(i))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type]}</span></td><td class="n">${esc(i.date)}</td><td>${esc(accName(i.party) || 'نقدي')}</td><td class="n">${fmt(invTotals(i).net)} <small class="muted">${esc(docSym(i))}</small></td>${restCell(invRest(i))}</tr>`).join(''), '', 'inv-mini home-inv')}</div>
     <div class="card"><div class="card-h"><h3>${ico('alert')} مواد وصلت للحد الأدنى</h3><a class="mini" href="#/report/stock">الجرد ←</a></div>${table(['المادة', 'الكمية', 'الحد الأدنى'],
       low.map(i => `<tr><td>${esc(i.name)}</td><td class="n"><span class="badge low" dir="ltr">${fmt(st[i.id]?.qty || 0)}</span></td><td class="n">${fmt(i.minQty)}</td></tr>`).join(''))}
       ${!db.items.length ? `<p class="muted">لا توجد بيانات بعد. ابدأ بإضافة <a href="#/items">المواد</a> و<a href="#/parties">العملاء</a>.</p>` : ''}</div>
