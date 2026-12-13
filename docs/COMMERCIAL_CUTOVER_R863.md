@@ -87,3 +87,50 @@ Codex review matched GitHub evidence for b5b5109eae3bee96d98a514a33bb56db2309990
 Codex reports two independent local self-hosted Supabase environments (GoTrue 2.199.0, PostgREST 14.18, PostgreSQL 17.12), three synthetic users and two tenants, pinned b5b5109. Actual fresh password login for all three after restoring users/identities and applying the reviewed delta; no sessions carried over, separate signing keys, cross-tenant read/write denied, owner edit allowed, representative company edit denied, old JWT and anonymous access rejected, wrong password rejected. Reported existing public schema collision corrected in the local recovery procedure. These are externally reported execution results, not logs independently inspected by ChatGPT. Hosted Supabase-to-Supabase recovery, complete app login UI, email/OAuth/Storage settings and all representative accounting write paths after restore remain untested. Do not equate local self-hosted authentication with managed recovery.
 GitHub independently checked at a80da5e91ef77623120182eb9ec85f88ca36d3d3: runs 49172434669, 49172434735, 49172434626 and 49172434728 success. Production-target artifact 16700289102; pinned reference artifact 16700093844, 56 files verified against pinned 7.71 package; migration REVIEW ONLY artifact 16700762024 with exact tested delta body SHA256 b045039da05e54e857274d745fb34a6e84f801581979ce8b2f266ee43aa641be and hard execution refusal. Full regression 49172434677 database success, browser in progress at recording; last completed b5b5109 full browser 260/260. Reference is not a remedy for a defect shared by 7.71, and is not certified rollback to 7.62. 
 HOLD: no new feature scope. Remaining decision gates: current catalog match and exact authorized production migration, final regression, hosted recovery limitations addressed before cutover, fresh backup and reconfirmed zero pending/conflicts during maintenance, separate approval. No production modification or deployment in this step.
+
+## Final read-only catalog preflight and cutover checks (2026-12-14)
+Rechecked production and QA catalog metadata only, no business/auth rows or secrets. Same inventory differences as documented: tables 9/16 (7 missing, 0 changed), functions 22/50 (28 missing, 9 changed), policies 21/41 (20 missing, 2 changed), triggers 4/13 (9 missing), indexes 11/23 (12 missing), constraints 27/44 (17 missing). No extra production-only objects in those six categories, no new difference in names/counts relative to the documented inventory. All nine production tables retain RLS and deny anon CRUD. Ten previously documented anonymous SECURITY DEFINER EXECUTE grants still present. Reviewed delta has all seven missing table definitions, the nine changed shared function replacements/search-path changes, both changed policies, and nine added trigger definitions; intentionally excludes MFA function/policies. This is coverage review, not proof of exact final hosted definitions or equivalence. Prior inventory did not retain all fingerprints, so byte-for-byte unchanged since prior check cannot be claimed.
+
+Recorded deterministic catalog fingerprint below (includes table column/default/identity/owner/ACL and effective privileges, function definition/owner/ACL/effective execute, policy definitions, trigger enabled state, indexes and constraint validation). Immediately before any separately authorized change, rerun read-only catalog fingerprint on the exact production project and compare each row to this baseline. Any mismatch: stop and review, never blindly apply. The hash is drift detection, not a substitute for target verification, object definition review, write freeze, or fresh backup. No execution guard is removed.
+```json
+[
+  {
+    "kind": "constraint",
+    "objects": 27,
+    "fingerprint": "e5a9176c898ae2f7b39990356c9d6ed7"
+  },
+  {
+    "kind": "function",
+    "objects": 22,
+    "fingerprint": "ae82dbf4a59c5c670c77be677b036c0d"
+  },
+  {
+    "kind": "index",
+    "objects": 11,
+    "fingerprint": "404a30b000502100a62ce4c53ad3c719"
+  },
+  {
+    "kind": "policy",
+    "objects": 21,
+    "fingerprint": "6d644d413567e946339ca285ee237b09"
+  },
+  {
+    "kind": "table",
+    "objects": 9,
+    "fingerprint": "f99a6b5b13a094f4cf01066dd058f982"
+  },
+  {
+    "kind": "trigger",
+    "objects": 4,
+    "fingerprint": "f271da8b515aca97fa4700fb413945f8"
+  }
+]
+```
+
+Cutover acceptance (owner operated; no test writes to customer companies):
+- Before maintenance: inventory all browser/PWA devices; reconfirm zero pending/conflicts, no new work, fresh encrypted backup and off-device checksum, private per-company exports. Record current Worker deployment and both routes, main SHA and approved artifact hashes. If no write-free window, HOLD.
+- Capture accounting baseline privately with owner: invoice/return/voucher counts and latest document references, cash/customer/supplier balances, inventory quantities, subscription expiry and member roles for each company. Record only pass/fail in shared report, not real amounts, names or records. Use read-only views. 
+- Before commit: confirm exact target and reviewed migration body, transaction timeouts and write freeze; unexpected schema/ACL/lock or SQL error => rollback transaction and verify legacy still works. Do not apply rehearsal or review-only SQL. 
+- After authorized commit and compatible frontend deployment: confirm intended domain and version, fresh manager and representative sign-in, same company membership/expiry, no cross-company visibility, reconcile baseline document IDs/counts/balances/stock, zero unresolved queues. Legacy devices must update before writing; never clear browser data or overwrite pending records. Actual accounting write tests stay in synthetic QA.
+- Stop and keep writes paused on mismatch, login/sync error, unexpected permission change, wrong version or incomplete pending queue. Capture fresh recovery snapshot, preserve all new work, use compatible reference or reviewed forward fix. Never restore pre-cutover dump over newer transactions or blindly downgrade to 7.62. Separate hosted recovery test is still open; local authentic service recovery was reported by Codex.
+Status HOLD. Exact production migration execution and release require separate approval and remaining gates. No production writes or deployments performed.
