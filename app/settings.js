@@ -53,6 +53,8 @@ V.settings = (id, q, view) => {
     <label class="btn">مقارنة بأرشيف محفوظ<input type="file" id="periodCompare" accept=".json,application/json" hidden></label></div>
     <p class="muted">المقارنة للقراءة فقط، ولا تستعيد البيانات أو تقفل الفترة. اختر أرشيفاً موثوقاً لنفس المنشأة؛ تطابق الاسم والعملة لا يثبت هوية المنشأة.</p>
     <p id="periodCompareResult" role="status"></p>
+    <div class="acts"><button type="button" class="btn" data-act="periodReadiness">فحص جاهزية إقفال الفترة</button></div>
+    <div id="periodReadinessResult" role="status"></div>
   </div>
   <div class="card"><h3>أخرى</h3>
     <div class="acts"><button class="btn red" data-act="reset">🗑 مسح كل البيانات</button></div>
@@ -113,6 +115,21 @@ V.settings = (id, q, view) => {
   onAct(view, {
     noLogo: () => { db.settings.logo = ''; save(); route(); },
     posqr: () => posQR(),
+    periodReadiness: () => {
+      const el=$('#periodReadinessResult',view);
+      try {
+        const r=periodCloseReadiness($('#periodThrough',view).value,window.Cloud?Cloud.info():null,navigator.onLine);
+        el.replaceChildren();
+        const head=document.createElement('p');head.textContent=r.localChecksPassed?'نجحت الفحوصات المحلية الأولية، الإقفال غير مفعّل.':'الفترة تحتاج معالجة قبل الإقفال.';el.append(head);
+        for(const issue of [...r.blockers,...r.issues]){
+          const p=document.createElement('p');p.textContent=issue;el.append(p);
+        }
+        if(r.estimated.length){
+          const p=document.createElement('p');p.textContent='المستندات المتأثرة بالتكلفة التقديرية: '+r.affected.join('، ');el.append(p);
+        }
+        const note=document.createElement('p');note.textContent=r.notice;el.append(note);
+      }catch(e){el.textContent=e.message||'تعذّر فحص الفترة';}
+    },
     periodExport: () => {
       if(window.Cloud && Cloud.info().linked && (Cloud.info().busy || Cloud.info().pending))
         return toast('أكمل المزامنة أولاً قبل إعداد أرشيف الفترة',1);
