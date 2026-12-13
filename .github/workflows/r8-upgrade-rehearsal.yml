@@ -1,0 +1,120 @@
+name: R8 synthetic upgrade and restore rehearsal
+on:
+  push:
+    branches:
+      - release/r8-production-preflight
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rehearse on isolated synthetic legacy ledger only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = localhost
+          test "$PGUSER" = postgres
+          createdb r8_legacy
+          createdb r8_candidate
+          createdb r8_recovery
+          git show 274fb8f1a8fe62e1f83f06a2afab15c17ce22018:supabase.sql > /tmp/r8-legacy.sql
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_legacy -f tests/sql/mock_auth.sql
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_legacy -f /tmp/r8-legacy.sql
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_legacy <<'SQL'
+          insert into companies(id,name,owner,paid_until) values
+          ('11111111-1111-1111-1111-111111111111','QA legacy only','00000000-0000-0000-0000-00000000000a',now()+interval '10 days'),
+          ('22222222-2222-2222-2222-222222222222','QA second tenant','00000000-0000-0000-0000-00000000000c',now()+interval '10 days');
+          insert into members(company_id,user_id) values ('11111111-1111-1111-1111-111111111111','00000000-0000-0000-0000-00000000000b');
+          insert into pos_requests(company_id,user_id,name,approved) values ('11111111-1111-1111-1111-111111111111','00000000-0000-0000-0000-00000000000b','QA Rep',true);
+          insert into records(company_id,kind,id,data) select '11111111-1111-1111-1111-111111111111'::uuid,kind,id,data::jsonb from (values
+            ('accounts','cash','{"id":"cash","name":"Cash","type":"asset"}'),
+            ('accounts','customer','{"id":"customer","name":"Customer","type":"asset"}'),
+            ('accounts','box','{"id":"box","name":"Box","repBox":"QA Rep","type":"asset"}'),
+            ('items','item','{"id":"item","openQty":10,"openCost":9,"buyPrice":9,"sellPrice":15}'),
+            ('invoices','purchase1','{"id":"purchase1","type":"purchase","no":1,"date":"2026-01-01","pay":"cash","cashAcc":"cash","lines":[{"item":"item","qty":10,"price":9}]}'),
+            ('invoices','sale1','{"id":"sale1","type":"sale","no":1,"date":"2026-01-02","pay":"credit","party":"customer","lines":[{"item":"item","qty":2,"price":15}]}'),
+            ('vouchers','receipt1','{"id":"receipt1","type":"receipt","no":1,"date":"2026-01-02","acc":"customer","cashAcc":"cash","amount":10,"inv":"sale1"}'),
+            ('seq','main','{"sale":1,"receipt":1,"purchase":1}')
+          ) as v(kind,id,data);
+          insert into records(company_id,kind,id,data,deleted) values ('11111111-1111-1111-1111-111111111111','invoices','deleted1',null,true);
+          insert into records(company_id,kind,id,data) values ('22222222-2222-2222-2222-222222222222','items','item','{"id":"item","openQty":99}');
+          insert into backups(company_id,day,data) values ('11111111-1111-1111-1111-111111111111','2026-01-01','synthetic-placeholder-not-app-backup');
+          insert into counters(company_id,key,n) values ('11111111-1111-1111-1111-111111111111','sale',1);
+          SQL
+          snapshot() {
+            for table in records companies members pos_requests backups counters; do
+              psql -X -v ON_ERROR_STOP=1 -At -d "$1" -c "select '$table:'||coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text)::text,'[]') from public.$table t"
+            done
+          }
+          snapshot r8_legacy > /tmp/r8-before.txt
+          pg_dump -Fc -d r8_legacy -f /tmp/r8-pre.dump
+          pg_restore --exit-on-error -d r8_candidate /tmp/r8-pre.dump
+          snapshot r8_candidate > /tmp/r8-copied.txt
+          diff -u /tmp/r8-before.txt /tmp/r8-copied.txt
+          echo 'PASS 1: actual legacy database backup and restore, core rows identical'
+          # Full schema replay is ONLY a rehearsal on this disposable database,
+          # not an approved production migration script.
+          for f in supabase.sql aln007-security-hardening.sql aln008-rep-integrity.sql aln013-shared-seq-guard.sql aln015-document-compare-save.sql aln015-document-batch.sql aln015-record-batch.sql; do
+            psql -X -v ON_ERROR_STOP=1 -q -d r8_candidate -f "$f"
+          done
+          snapshot r8_candidate > /tmp/r8-upgraded.txt
+          diff -u /tmp/r8-before.txt /tmp/r8-upgraded.txt
+          echo 'PASS 2: schema and basic RPC upgrade preserved all core rows and revisions'
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_candidate <<'SQL'
+          set role authenticated;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000a',false);
+          do $$
+          declare c uuid:='11111111-1111-1111-1111-111111111111'; stamp timestamptz; d jsonb; result jsonb;
+          begin
+            select updated_at,data into stamp,d from records where company_id=c and kind='invoices' and id='sale1';
+            result:=save_document_if_current(c,'invoices','sale1',d||'{"note":"new client"}',false,stamp);
+            if result->>'status' is distinct from 'saved' then raise exception 'new client save failed';end if;
+            result:=save_document_if_current(c,'invoices','sale1',d||'{"note":"stale"}',false,stamp);
+            if result->>'status' is distinct from 'conflict' then raise exception 'stale edit accepted';end if;
+            if (select data->>'note' from records where company_id=c and id='sale1') is distinct from 'new client' then raise exception 'lost update';end if;
+            result:=save_document_if_current(c,'invoices','sale1',d||'{"note":"new client"}',false,stamp);
+            if result->>'status' is distinct from 'unchanged' then raise exception 'retry not idempotent';end if;
+            raise notice 'PASS 3: new client save, stale conflict and exact retry';
+            -- Verify and explicitly disclose the compatibility limitation.
+            update records set data=data||'{"note":"legacy direct write"}' where company_id=c and kind='invoices' and id='sale1';
+            if (select data->>'note' from records where company_id=c and id='sale1') is distinct from 'legacy direct write' then raise exception 'legacy write result unexpected';end if;
+            raise notice 'BLOCKER: legacy direct writer still bypasses versioned RPC; coordinated cutover required';
+          end $$;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000b',false);
+          do $$
+          begin
+            if exists(select 1 from records where company_id='22222222-2222-2222-2222-222222222222') then raise exception 'tenant leak';end if;
+            raise notice 'PASS 4: representative cannot read second tenant';
+          end $$;
+          reset role;
+          SQL
+          snapshot r8_candidate > /tmp/r8-postwrite.txt
+          pg_dump -Fc -d r8_candidate -f /tmp/r8-post.dump
+          pg_restore --exit-on-error -d r8_recovery /tmp/r8-post.dump
+          snapshot r8_recovery > /tmp/r8-recovered.txt
+          diff -u /tmp/r8-postwrite.txt /tmp/r8-recovered.txt
+          echo 'PASS 5: actual upgraded database backup/restore preserves newer writes'
+          snapshot r8_legacy > /tmp/r8-rollback.txt
+          diff -u /tmp/r8-before.txt /tmp/r8-rollback.txt
+          if cmp -s /tmp/r8-before.txt /tmp/r8-postwrite.txt; then exit 1; fi
+          echo 'PASS 6: legacy recovery baseline preserved; blind pre-upgrade restore would lose newer writes'
+          echo 'Rehearsal complete; no external database or deployment accessed.'
