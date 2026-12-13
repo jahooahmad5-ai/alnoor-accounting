@@ -193,7 +193,9 @@ V.report = (type, q, view) => {
       const s = st[i.id] || { qty: 0, avg: 0, loc: {} }, c = s.qty * s.avg, sv = s.qty * num(i.sellPrice); tc += c; ts += sv;
       return `<tr><td class="n">${esc(i.code)}</td><td>${esc(i.name)}</td><td>${esc(i.unit || '')}</td>${locCols.map(k => `<td class="n">${fmt((s.loc || {})[k] || 0)}</td>`).join('')}<td class="n">${fmt(s.qty)}</td><td class="n">${fmt(s.avg)}</td><td class="n">${fmt(c)}</td><td class="n">${fmt(i.sellPrice)}</td><td class="n">${fmt(sv)}</td></tr>`;
     }).join('');
-    body = table(['الرمز', 'المادة', 'الوحدة', ...locCols.map(k => esc(locName(k))), locCols.length ? 'المجموع' : 'الكمية', 'متوسط الكلفة', 'القيمة بالكلفة', 'سعر المبيع', 'القيمة بسعر المبيع'], rows,
+    const shortages=stockShortages(st,db.items.filter(i=>!gids||gids.has(i.group)));
+    const warning=shortages.length?`<div class="card" style="border:2px solid #b45309"><h3>⚠️ عجز المخزون — ${shortages.length} مادة</h3><p>هذه الكميات محسوبة من العمليات المحفوظة. راجع الجرد والفواتير والنقل قبل أي تسوية؛ لا تُنشأ مشتريات أو قيود تلقائياً.</p>${table(['المادة','إجمالي الكمية','المواقع السالبة'],shortages.map(x=>`<tr><td><a href="#/report/itemcard?item=${encodeURIComponent(x.id)}">${esc(x.name)}</a></td><td class="n">${fmt(x.total)}</td><td>${x.locations.map(l=>esc(locName(l.location))+' : '+fmt(l.qty)).join('، ')||'—'}</td></tr>`).join(''))}</div>`:'';
+    body = warning + table(['الرمز', 'المادة', 'الوحدة', ...locCols.map(k => esc(locName(k))), locCols.length ? 'المجموع' : 'الكمية', 'متوسط الكلفة', 'القيمة بالكلفة', 'سعر المبيع', 'القيمة بسعر المبيع'], rows,
       `<tr><td colspan="${5 + locCols.length}">الإجمالي</td><td class="n">${fmt(tc)}</td><td></td><td class="n">${fmt(ts)}</td></tr>`);
   }
 
