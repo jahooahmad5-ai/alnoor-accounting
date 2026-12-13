@@ -315,6 +315,33 @@ const locOf = inv => {
   return t >= num(c.since) && (!c.until || t < num(c.until)) ? carKey(inv.rep) : SHOP;
 };
 const locName = k => (k === SHOP ? 'المحل' : k === LOSS ? 'عجز (خسارة)' : String(k || '').startsWith('car:') ? 'سيارة ' + String(k).slice(4) : '؟');
+// ALN-017: alert on real negative quantities, not on inferred missing purchases.
+// Keep the ledger unchanged: these helpers are read-only and preserve offline sales.
+function stockShortages(stock, items) {
+  const result=[];
+  for(const it of items) {
+    const s=stock[it.id]; if(!s) continue;
+    const total=r2(num(s.qty));
+    const locations=Object.entries(s.loc||{}).filter(([,q])=>r2(num(q))<0)
+      .map(([location,q])=>({location,qty:r2(num(q))}));
+    if(total<0 || locations.length) result.push({id:it.id,name:it.name,total,locations});
+  }
+  return result;
+}
+function saleStockWarnings(stock, items, lines, previous, location) {
+  const needs=new Map(), prior=new Map(), byId=new Map(items.map(it=>[it.id,it]));
+  for(const l of lines||[]) if(l.item && num(l.qty)>0) needs.set(l.item,(needs.get(l.item)||0)+num(l.qty));
+  for(const l of previous||[]) if(l.item && num(l.qty)>0) prior.set(l.item,(prior.get(l.item)||0)+num(l.qty));
+  const result=[];
+  for(const [id,qty] of needs) {
+    const it=byId.get(id);if(!it) continue;
+    const before=r2(num(stock[id]?.loc?.[location]));
+    const after=r2(before+(prior.get(id)||0)-qty);
+    if(after<0 && after<before) result.push({id,name:it.name,before,after,shortage:-after});
+  }
+  return result;
+}
+
 // Versioned cost snapshots are explicit, not a bulk migration. The old algorithm remains
 // authoritative for every document without a matching, valid snapshot.
 function costPostingKey(inv) {
