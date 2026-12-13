@@ -72,7 +72,7 @@ const Receipt = (() => {
     line();
     txt(`رقم الفاتورة ${inv.no}`, { size: 26, bold: 1, align: 'c' });
     if (documentRef(inv)) txt(`Ref: ${documentRef(inv)}`, { size: 16, align: 'c' });
-    if (inv.rep) txt(`المندوب: ${inv.rep}`, { size: 22, bold: 1, align: 'c' });
+    txt(`السلسلة: ${documentSeries(inv)}`,  { size: 22, bold: 1, align: 'c' });
     txt(`تاريخ الفاتورة: ${inv.date}`, { size: 22 });
     if (tm) txt(`وقت الفاتورة: ${tm.toTimeString().slice(0, 8)}`, { size: 22 });
     line();
@@ -154,7 +154,7 @@ const Receipt = (() => {
     line();
     txt(`${isR ? 'سند قبض' : 'سند دفع'} رقم ${v.no}`, { size: 28, bold: 1, align: 'c' });
     if (documentRef(v)) txt(`Ref: ${documentRef(v)}`, { size: 16, align: 'c' });
-    if (v.rep) txt(`المندوب: ${v.rep}`, { size: 22, bold: 1, align: 'c' });
+    txt(`السلسلة: ${documentSeries(v)}`,  { size: 22, bold: 1, align: 'c' });
     txt(`التاريخ: ${v.date}`, { size: 22 });
     if (tm) txt(`الوقت: ${tm.toTimeString().slice(0, 8)}`, { size: 22 });
     line();
@@ -188,7 +188,7 @@ const Receipt = (() => {
     return render(ops, opt);
   }
   const isVoucher = d => !!d && !Array.isArray(d.lines) && 'acc' in d;
-  const docName = d => (isVoucher(d) ? (d.type === 'receipt' ? 'سند القبض' : 'سند الدفع') : 'الفاتورة') + ' رقم ' + d.no;
+  const docName = d => (isVoucher(d) ? (d.type === 'receipt' ? 'سند القبض' : 'سند الدفع') : 'الفاتورة') + ' رقم ' + documentDisplayNo(d);
   const make = (d, opt) => (isVoucher(d) ? buildVoucher(d, opt) : build(d, opt));
   // صورة الفاتورة/السند للواتساب: نفس الإيصال بعرض 80مم وبدقة مضاعفة (واضحة حتى بعد ما الواتساب يضغطها)
   async function picture(d) {
@@ -504,7 +504,7 @@ const Receipt = (() => {
     const tm = d.created ? new Date(d.created) : null;
     const info = [['التاريخ', d.date], ['التوقيت', tm ? tm.toTimeString().slice(0, 8) : ''], [isV ? 'رقم السند' : 'رقم الفاتورة', d.no], ['العملة', docCurName(d)]];
     if (documentRef(d)) info.push(['المرجع الثابت', documentRef(d)]);
-    if (d.rep) info.push(['المندوب', d.rep]);
+    info.push(['سلسلة الترقيم', documentSeries(d)]);
     const head = () => {
       const rh = 44, lw = 150, vw = 270, hH = Math.max(info.length * rh, 200);
       info.forEach(([k, v], i) => {
