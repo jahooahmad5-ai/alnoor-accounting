@@ -276,6 +276,7 @@ module.exports = [
       await p.waitForFunction(() => !Cloud.info().busy);
       const queue = await p.evaluate(() => JSON.parse(localStorage.getItem('daftar-cloud-v1')).rejQ || []);
       assert.strictEqual(queue.length,55);
+      assert.strictEqual(await p.evaluate(()=>db.invoices.filter(i=>i.id.startsWith('hardreject')).length),55);
       assert.ok(queue.every(x => x.company==='c1'));
       const delivered = [];
       await p.unroute(/supabase\.co/);
@@ -292,6 +293,8 @@ module.exports = [
         await p.evaluate(() => Cloud.sync(true));
       }
       assert.deepStrictEqual([...new Set(delivered.map(x=>x.rec_id))].sort(), ids.slice().sort());
+      assert.strictEqual(delivered.length,55,'each proposal notified only once');
+      assert.strictEqual(await p.evaluate(()=>db.invoices.filter(i=>i.id.startsWith('hardreject')).length),55);
       assert.strictEqual(await p.evaluate(() => (JSON.parse(localStorage.getItem('daftar-cloud-v1')).rejQ || []).length),0);
       assert.deepStrictEqual(p.errors,[]);
       await p.context().close();
