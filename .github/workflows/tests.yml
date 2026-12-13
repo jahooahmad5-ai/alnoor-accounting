@@ -29,6 +29,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: فحص إقلاع الحزمة قبل المجموعة الكاملة
         run: node tests/run.js release-startup
+      - name: فحص الاستعادة المحلية قبل المجموعة الكاملة
+        run: node tests/run.js aln003-backup
       - name: تشغيل الفحوصات
         run: node tests/run.js
 

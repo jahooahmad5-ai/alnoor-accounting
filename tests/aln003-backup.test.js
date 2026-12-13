@@ -139,8 +139,15 @@ module.exports = [
         assert.deepEqual(saved.disk,expected.db);assert.deepEqual(saved.rescue,later);
         assert.equal(p.cloud.pushed.length,0);
         await p.reload();
-        await p.waitForFunction(()=>booted&&db.invoices.some(i=>i.id==='qa-invoice'));
+        // Dynamic verified scripts load asynchronously after document load.
+        // An undeclared booted/db is not a failed ledger restore; keep polling
+        // until initialization completes, then require the original assertions.
+        await p.waitForFunction(()=>typeof booted!=='undefined'&&booted&&typeof db!=='undefined'&&window.Store&&window.Cloud&&db.invoices.some(i=>i.id==='qa-invoice'),null,{timeout:15000});
         assert.deepEqual(await p.evaluate(snapshot),expected);
+        const afterReload=await p.evaluate(async()=>({disk:JSON.parse(await Store.get('daftar-db-v1')),rescue:JSON.parse(await Store.get('bak:pre')).db}));
+        assert.deepEqual(afterReload.disk,expected.db);
+        assert.deepEqual(afterReload.rescue,later);
+        assert.equal(p.cloud.pushed.length,0);
         assert.deepEqual(p.errors,[]);
       } finally {await p.context().close();}
     }
