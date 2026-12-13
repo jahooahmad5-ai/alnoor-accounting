@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - release/r8-production-preflight
+      - fix/r8-1-current-account-balance
 permissions:
   contents: read
 jobs:
