@@ -51,7 +51,9 @@ module.exports=[
         assert.equal(first.request.p_expected_generation,0);
         assert.equal('p_records' in first.request,false);
         await p.reload();
-        await p.waitForFunction(()=>booted&&Cloud.info().verifiedRestorePending&&!Cloud.info().busy);
+        await p.waitForFunction(()=>typeof booted!=='undefined'&&booted&&window.Cloud&&Cloud.info().verifiedRestorePending&&!Cloud.info().busy,null,{timeout:15000});
+        const persisted=await p.evaluate(()=>JSON.parse(localStorage.getItem('daftar-cloud-v1')).verifiedRestoreRequests?.['c1/u-owner']);
+        assert.deepEqual(persisted,first.request);
         assert.equal(await p.evaluate(()=>Cloud.restoreVerifiedSnapshot(null)),true);
         assert.equal(calls.length,2);
         assert.deepEqual(calls[0],calls[1]);

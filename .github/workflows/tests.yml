@@ -31,6 +31,10 @@ jobs:
         run: node tests/run.js release-startup
       - name: فحص الاستعادة المحلية قبل المجموعة الكاملة
         run: node tests/run.js aln003-backup
+      - name: فحص الاستعادة السحابية وإشعارات المندوب
+        run: |
+          node tests/run.js r84-verified-ui
+          node tests/run.js rejects.test
       - name: تشغيل الفحوصات
         run: node tests/run.js
 

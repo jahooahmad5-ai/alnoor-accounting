@@ -213,16 +213,17 @@ const Cloud = (() => {
   }
   async function notifyDeniedIndependent(rows,sent) {
     const company=st.company,user=st.session?.uid;
-    if(st.owner||!company||!user)return 0;
+    if(st.owner||!company||!user)return {count:0,newCount:0};
     const candidates=isolatedDeniedCandidates(rows,db);
     // Keep an exact, durable fingerprint so retries do not repeatedly notify
     // the manager about the same local proposal. Do not clear the local ledger.
     st.deniedNotices=st.deniedNotices||{};
-    let count=0;
+    let count=0,newCount=0;
     for(const r of candidates){
       const k=r.kind+'/'+r.id, fingerprint=JSON.stringify([company,user,sent[k]]);
       if(st.company!==company||st.session?.uid!==user||recs()[k]!==sent[k])continue;
-      if(st.deniedNotices[k]===fingerprint)continue;
+      // A retry must retain the meaningful warning, without duplicating the notice.
+      if(st.deniedNotices[k]===fingerprint){count++;continue;}
       try{
         const {company_id,...record}=r;
         const result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',body:JSON.stringify({p_company:company,p_records:[{...record,expected_updated_at:docRevision(k)}]})});
@@ -240,11 +241,11 @@ const Cloud = (() => {
         queueReject(r);
         st.deniedNotices[k]=fingerprint;
         if(!saveSt()){delete st.deniedNotices[k];throw Error('لم يتم حفظ حالة إشعار المدير');}
-        count++;
+        count++;newCount++;
       }
     }
     await sendRejects();
-    return count;
+    return {count,newCount};
   }
 
   /* ---------- رفع وتنزيل ---------- */
@@ -291,8 +292,12 @@ const Cloud = (() => {
       try{result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',body:JSON.stringify({p_company:company,p_records:records})});}
       catch(e){
         if(!st.owner&&permissionDenied(e)&&st.company===company&&st.session?.uid===user){
-          const n=await notifyDeniedIndependent(rows,sent);
-          if(n)throw Error('تم حفظ '+n+' تعديل مرفوض للمراجعة — بقيت العمليات الأصلية محفوظة؛ راجع المدير');
+          const denied=await notifyDeniedIndependent(rows,sent);
+          if(denied.count){
+            const err=Error('تم حفظ '+denied.count+' تعديل مرفوض للمراجعة — بقيت العمليات الأصلية محفوظة؛ راجع المدير');
+            err.newDeniedReview=denied.newCount>0;
+            throw err;
+          }
         }
         throw e;
       }
@@ -982,7 +987,9 @@ const Cloud = (() => {
       if (manual) toast('تمت المزامنة ✓');
     } catch (e) {
       lastErr = e.message;
-      if (manual) toast('فشلت المزامنة: ' + e.message, 1);
+      // Newly denied documents warrant a visible warning even during background sync.
+      // Do not repeatedly toast an unchanged rejection on automatic retries.
+      if (manual || e.newDeniedReview === true) toast('فشلت المزامنة: ' + e.message, 1);
     }
     busy = false; pill();
   }

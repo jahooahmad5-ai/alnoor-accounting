@@ -8,21 +8,54 @@ const ITEMS = () => { db.items.push({ id: 'it1', code: '1', name: 'بسكوت', 
 const rej = (id, data, extra = {}) => ({ id, kind: 'invoices', rec_id: 'inv1', data, rep: 'محمد', created_at: '2026-12-03T10:00:00Z', ...extra });
 
 module.exports = [
-  {
-    name: 'موبايل المندوب: التعديل المرفوض يُرسل للمدير ويبقى محفوظاً محلياً',
+  ...[true,false].map(manual=>({
+    name: 'موبايل المندوب: التعديل المرفوض يُرسل للمدير ويبقى محفوظاً محلياً — '+(manual?'مزامنة يدوية':'مزامنة تلقائية'),
     fn: async base => {
       const p = await page(base, { cloud: REP, ls: { daftar_rep_name: 'محمد' }, cloudOpts: { denyIds: ['inv1'] } });
-      await p.evaluate(i => { db.invoices.push(i); save(); }, inv([{ item: 'it1', qty: 5, price: 1000 }]));
-      await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(500);
-      assert.strictEqual(p.cloud.rejSent.length, 1, 'التعديل المرفوض لازم يوصل لجدول المدير');
-      const r = p.cloud.rejSent[0];
-      assert.deepStrictEqual([r.company_id, r.kind, r.rec_id, r.rep, r.data.lines[0].qty], ['c1', 'invoices', 'inv1', 'محمد', 5]);
-      assert.match(await p.text('#toast'), /تعديل مرفوض للمراجعة/);
-      assert.ok(await p.evaluate(()=>db.invoices.some(i=>i.id==='inv1')&&!!JSON.parse(localStorage.getItem('daftar-cloud-v1')).dirty['invoices/inv1']),'must preserve the denied local document');
-      assert.strictEqual(await p.evaluate(() => (JSON.parse(localStorage.getItem('daftar-cloud-v1')).rejQ || []).length), 0, 'بعد ما انبعت ما لازم يضل بالدور');
-      assert.deepStrictEqual(p.errors, []);
-    },
-  },
+      try{
+        await p.waitForFunction(()=>typeof booted!=='undefined'&&booted&&!Cloud.info().busy);
+        // Observe actual visible DOM toast changes before saving, rather than a
+        // single snapshot after an arbitrary delay. No mocked toast function.
+        await p.evaluate(()=>{
+          const el=document.getElementById('toast');
+          window.__qaDeniedWarnings=[];
+          const obs=new MutationObserver(()=>{
+            if(el.classList.contains('show')&&el.textContent.includes('تعديل مرفوض للمراجعة'))
+              window.__qaDeniedWarnings.push(el.textContent);
+          });
+          obs.observe(el,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class']});
+        });
+        await p.evaluate(async ({i,manual})=>{
+          db.invoices.push(i);
+          const saved=save();
+          // Start the requested sync in the same JS turn as track(), before
+          // its scheduled sync can consume the pending document.
+          const sync=Cloud.sync(manual);
+          if(!(await saved))throw Error('local save failed');
+          await sync;
+        },{i:inv([{ item:'it1',qty:5,price:1000 }]),manual});
+        await p.waitForFunction(()=>window.__qaDeniedWarnings.length>0&&!Cloud.info().busy,null,{timeout:10000});
+        assert.strictEqual(p.cloud.rejSent.length,1,'التعديل المرفوض لازم يوصل لجدول المدير');
+        const r=p.cloud.rejSent[0];
+        assert.deepStrictEqual([r.company_id,r.kind,r.rec_id,r.rep,r.data.lines[0].qty],['c1','invoices','inv1','محمد',5]);
+        assert.match((await p.evaluate(()=>window.__qaDeniedWarnings)).join('\n'),/تعديل مرفوض للمراجعة/);
+        assert.ok(await p.evaluate(()=>db.invoices.some(i=>i.id==='inv1')&&!!JSON.parse(localStorage.getItem('daftar-cloud-v1')).dirty['invoices/inv1']),'must preserve the denied local document');
+        assert.ok(await p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-v1')).invoices.some(i=>i.id==='inv1')));
+        assert.strictEqual(await p.evaluate(()=> (JSON.parse(localStorage.getItem('daftar-cloud-v1')).rejQ||[]).length),0);
+        // Automatic retry retains the rejection state and doesn't duplicate the
+        // manager notice or repeatedly display the same warning.
+        await p.evaluate(()=>{window.__qaDeniedWarnings=[];});
+        await p.evaluate(()=>Cloud.sync(false));
+        await p.waitForFunction(()=>!Cloud.info().busy);
+        assert.strictEqual(p.cloud.rejSent.length,1);
+        assert.deepStrictEqual(await p.evaluate(()=>window.__qaDeniedWarnings),[]);
+        await p.evaluate(()=>Cloud.sync(true));
+        await p.waitForFunction(()=>window.__qaDeniedWarnings.length>0&&!Cloud.info().busy,null,{timeout:10000});
+        assert.strictEqual(p.cloud.rejSent.length,1);
+        assert.deepStrictEqual(p.errors,[]);
+      }finally{await p.context().close();}
+    }
+  })),
   {
     name: 'موبايل المندوب: إذا جدول المدير لسا ما انعمل، التعديل بيضل محفوظ وبينبعت بعدين',
     fn: async base => {
