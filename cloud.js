@@ -739,16 +739,106 @@ const Cloud = (() => {
     const what = s.docs ? `${s.docs} فاتورة/سند` : `${s.n} تغيير`;
     bar.innerHTML = `<b>⚠️ يوجد ${what} لم ${seller ? 'تصل إلى المدير' : 'تُرفع إلى السحابة'} منذ ${agoH(s.oldest)}</b><br><small>إذا فُقد الجهاز الآن فستضيع — ${off ? 'شغّل الإنترنت' : 'اضغط مزامنة'}</small><div><button class="btn pri" data-a="sync">🔄 مزامنة الآن</button></div>`;
   }
+  // Explicit conflict review. Never refresh the base of an unsent edit automatically.
+  function conflictStillCurrent(x) {
+    return st.company===x.company && st.session?.uid===x.user &&
+      st.docConflict?.company===x.company && st.docConflict?.kind===x.kind &&
+      st.docConflict?.id===x.id && !!st.dirty[x.key] &&
+      recs()[x.key]===x.local && docRevision(x.key)===x.base;
+  }
+  async function loadConflictReview() {
+    const d=st.docConflict;
+    if(!d || d.company!==st.company || !financialKind(d.kind) || !RX_ID.test(String(d.id||'')) ||
+       !st.dirty[d.kind+'/'+d.id]) throw new Error('لا يوجد تعارض مستند قابل للمراجعة');
+    const key=d.kind+'/'+d.id;
+    const x={company:st.company,user:st.session?.uid,kind:d.kind,id:d.id,key,local:recs()[key],base:docRevision(key)};
+    const rows=await http('/rest/v1/records?company_id=eq.'+encodeURIComponent(x.company)+'&kind=eq.'+encodeURIComponent(x.kind)+'&id=eq.'+encodeURIComponent(x.id)+'&select=kind,id,data,deleted,updated_at&limit=1');
+    const r=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+    if(!conflictStillCurrent(x)) throw new Error('تغيّرت العملية أثناء المراجعة — افتحها من جديد');
+    if(!r || r.kind!==x.kind || r.id!==x.id || typeof r.deleted!=='boolean' ||
+       typeof r.updated_at!=='string' || !Number.isFinite(Date.parse(r.updated_at)))
+      throw new Error('لا يمكن قراءة النسخة الحالية؛ بقي تعديلك محفوظاً. راجع المدير.');
+    x.remote={data:r.data,deleted:r.deleted,updated_at:r.updated_at};
+    return x;
+  }
+  async function approveReviewedConflict(x) {
+    if(busy || window.__savingDocument || window.__tabInactive || !conflictStillCurrent(x))
+      throw new Error('تغيّرت العملية أو بدأت مزامنة — أعد المراجعة');
+    const archive={...pendingExport(),reviewed:{kind:x.kind,id:x.id,remote:x.remote}};
+    const key='alnoor-conflict:'+x.company+':'+x.id+':'+Date.now();
+    const raw=JSON.stringify(archive);
+    if(window.Store && Store.info().idb) {
+      await Store.put(key,raw);
+      if(await Store.get(key)!==raw) throw new Error('لم يتم تأكيد حفظ نسخة التعارض');
+    } else {
+      localStorage.setItem(key,raw);
+      if(localStorage.getItem(key)!==raw) throw new Error('لم يتم تأكيد حفظ نسخة التعارض');
+    }
+    if(busy || window.__savingDocument || window.__tabInactive || !conflictStillCurrent(x))
+      throw new Error('تغيّرت العملية بعد حفظ الأرشيف — أعد المراجعة');
+    const old=versionScope()[x.key],oldArchive=st.lastConflictArchive;
+    versionScope()[x.key]=x.remote.updated_at;
+    st.lastConflictArchive={company:x.company,key};
+    if(!saveSt()) {
+      if(old===undefined) delete versionScope()[x.key]; else versionScope()[x.key]=old;
+      st.lastConflictArchive=oldArchive;
+      throw new Error('تعذّر حفظ قرار المراجعة — لم يُرفع التعديل');
+    }
+    return true;
+  }
+  function showConflictReview() {
+    if(busy || window.__savingDocument || window.__tabInactive) return toast('انتظر انتهاء الحفظ أو المزامنة',1);
+    loadConflictReview().then(x=>{
+      if(!conflictStillCurrent(x)) throw new Error('تغيّرت العملية أثناء المراجعة');
+      const dlg=document.createElement('dialog');dlg.style.cssText='max-width:min(760px,94vw);max-height:85vh;overflow:auto';
+      const h=document.createElement('h3');h.textContent='مراجعة تعارض المستند';
+      const note=document.createElement('p');note.textContent='قارن النسختين. اعتماد تعديلك سيستبدل المستند كاملاً (أو يحذفه إذا كان تعديلاً بالحذف)؛ لا يتم دمج الحقول تلقائياً. سيتم الاحتفاظ بنسخة إنقاذ.';
+      dlg.append(h,note);
+      for(const [label,value] of [['نسخة السحابة الحالية',x.remote],['التعديل المحلي',x.local===undefined?{deleted:true}:JSON.parse(x.local)]]) {
+        const title=document.createElement('b');title.textContent=label;
+        const pre=document.createElement('pre');pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;background:#f3f4f6;padding:8px;color:#111827';pre.textContent=JSON.stringify(value,null,2);dlg.append(title,pre);
+      }
+      const close=document.createElement('button');close.type='button';close.textContent='إغلاق دون تغيير';close.className='btn';close.onclick=()=>dlg.close();
+      const approve=document.createElement('button');approve.type='button';approve.className='btn pri';approve.textContent='اعتماد تعديلي بعد المراجعة';
+      approve.onclick=async()=>{
+        if(!confirm('هل راجعت النسختين وتريد اعتماد تعديلك كاملاً؟')) return;
+        approve.disabled=true;
+        try { await approveReviewedConflict(x);dlg.close();await sync(true); }
+        catch(e){approve.disabled=false;toast(e.message,1);}
+      };
+      dlg.append(close,approve);dlg.addEventListener('close',()=>dlg.remove());document.body.appendChild(dlg);dlg.showModal();
+    }).catch(e=>toast(e.message,1));
+  }
+  async function downloadConflictArchive() {
+    const a=st.lastConflictArchive;
+    if(!a || a.company!==st.company) return;
+    try {
+      const raw=(window.Store&&Store.info().idb)?await Store.get(a.key):localStorage.getItem(a.key);
+      if(!raw) throw new Error('أرشيف التعارض غير متاح');
+      const url=URL.createObjectURL(new Blob([raw],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='alnoor-conflict-review.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+    } catch(e){toast(e.message,1);}
+  }
   function conflictBar() {
     let bar=document.getElementById('documentConflictBar');
     const active=st.docConflict && st.docConflict.company===st.company && pending();
-    if(!active) { if(bar) bar.remove(); return; }
+    if(!active) {
+      if(bar) bar.remove();
+      let saved=document.getElementById('documentConflictArchive');
+      if(st.lastConflictArchive?.company!==st.company || !linked()) {if(saved) saved.remove();return;}
+      if(!saved) {
+        saved=document.createElement('button');saved.id='documentConflictArchive';saved.type='button';saved.className='btn';
+        saved.textContent='تنزيل آخر أرشيف تعارض';saved.onclick=downloadConflictArchive;document.body.prepend(saved);
+      }
+      return;
+    }
+    document.getElementById('documentConflictArchive')?.remove();
     if(!bar) {
       bar=document.createElement('div');bar.id='documentConflictBar';
       bar.style.cssText='padding:12px;border:2px solid #b45309;background:#fff7ed;color:#78350f;position:sticky;top:0;z-index:1000';
       const msg=document.createElement('p');msg.textContent='⚠️ تعارض في المزامنة. تعديلاتك محفوظة على هذا الجهاز ولم تُرفع. لا تستعد نسخة احتياطية ولا تمسح بيانات التطبيق قبل حفظ العمليات المعلقة.';
       const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='تنزيل العمليات المعلقة';b.onclick=exportPending;
-      bar.append(msg,b);document.body.prepend(bar);
+      const review=document.createElement('button');review.type='button';review.className='btn pri';review.textContent='مراجعة النسختين';review.onclick=showConflictReview;
+      bar.append(msg,b,review);document.body.prepend(bar);
     }
   }
   function pill() {
