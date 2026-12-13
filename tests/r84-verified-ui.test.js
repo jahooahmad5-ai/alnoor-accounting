@@ -18,9 +18,9 @@ module.exports=[
         await p.waitForFunction(()=>booted&&Store.info().idb&&!Cloud.info().busy);
         const blocked=await p.evaluate(async()=>{const before=JSON.stringify(db);const ok=await restoreLedger(seed(),'c1');return !ok&&before===JSON.stringify(db);});
         assert.equal(blocked,true);
-        await p.evaluate(async()=>{const el=document.createElement('div');el.id='qaVerifiedCard';document.body.appendChild(el);await cloudBackupCard(el);});
-        await p.locator('#qaVerifiedCard [data-cb=verified-capture]').click();
-        await p.waitForFunction(()=>!!document.querySelector('#qaVerifiedCard [data-cb=verified-restore][data-id="7"]'));
+        await p.go('#/settings');
+        await p.locator('#cloudBk [data-cb=verified-capture]').click();
+        await p.waitForFunction(()=>!!document.querySelector('#cloudBk [data-cb=verified-restore][data-id="7"]'));
         assert.deepEqual(requests.find(x=>x.name==='capture_verified_restore_snapshot').body,{p_company:'c1'});
         assert.equal(requests.some(x=>x.name==='emergency_restore'),false);
       }finally{await p.context().close();}
