@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
+const { MOCK_ORIGINS, testCloudSource, testConfigSource, versionedMock } = require('./qa-mock');
 
 const ROOT = path.join(__dirname, '..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -15,6 +16,10 @@ function serve() {
       const p = path.join(ROOT, f);
       if (!p.startsWith(ROOT) || !fs.existsSync(p)) { r.writeHead(404); return r.end(); }
       r.writeHead(200, { 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream' });
+      // Only the loopback test server serves transformed configuration. The repository
+      // source, static deployment build and production endpoint are never modified.
+      if(f==='/cloud.js') return r.end(testCloudSource(fs.readFileSync(p,'utf8')));
+      if(f==='/config.js') return r.end(testConfigSource());
       fs.createReadStream(p).pipe(r);
     });
     srv.listen(0, '127.0.0.1', () => res({ srv, url: `http://127.0.0.1:${srv.address().port}/index.html` }));
@@ -27,9 +32,17 @@ const REP = { session: { access_token: 'p', refresh_token: 'r', expires_at: Date
 // سحابة وهمية: بتسجّل يلي انرفع، وبتجاوب على الدوال يلي بيطلبها البرنامج
 function fakeCloud(opts = {}) {
   const cloud = { pushed: [], backups: [], counter: 0, rejects: opts.rejects || [], rejSent: [], rejDeleted: [], companies: opts.companies || [{ id: 'c1', name: 'شركة الاختبار', owner: 'u-owner' }], requests: opts.requests || [], collector: opts.collector || null, collApproved: [], collWrites: [], records: opts.records || null };
+  const versions=versionedMock(cloud.records||[]);
   cloud.handler = route => {
     const q = route.request(), u = q.url(), m = q.method();
     const json = (b, s = 200) => route.fulfill({ status: s, contentType: 'application/json', body: typeof b === 'string' ? b : JSON.stringify(b) });
+    if(!MOCK_ORIGINS.includes(new URL(u).origin)) return route.abort('blockedbyclient');
+    if(u.includes('/rpc/save_records_if_current') && m==='POST') {
+      if(opts.failPush) return json({message:'boom'},500);
+      const b=JSON.parse(q.postData()||'{}'), result=versions.save(b.p_company,b.p_records,opts.denyIds||[]);
+      if(result.body.status==='saved') (b.p_records||[]).forEach(x=>cloud.pushed.push({company_id:b.p_company,...x}));
+      return json(result.body,result.statusCode);
+    }
     if (u.includes('/rpc/take_no')) { const b = JSON.parse(q.postData() || '{}'); cloud.counter = Math.max(cloud.counter, Number(b.p_min) || 0) + 1; return json(String(cloud.counter)); }
     if (u.includes('/rpc/approve_pos') || u.includes('/rpc/revoke_pos')) return json('"ok"');
     // الاشتراكات: opts.admin = صاحب البرنامج، cloud.companies[].paid_until
@@ -44,7 +57,13 @@ function fakeCloud(opts = {}) {
     }
     if (u.includes('/auth/v1/signup')) return json({ access_token: 'new', refresh_token: 'r', expires_in: 3600, user: { id: 'u-new', email: 'pos-new@pos.daftar.app' } });
     if (u.includes('/auth/v1/token')) return json({ access_token: 'tok', refresh_token: 'r', expires_in: 3600, user: { id: opts.loginUid || 'u-owner', email: 'boss@test' } });
-    if (u.includes('/rest/v1/pos_requests')) return m === 'GET' ? json(cloud.requests) : json('', 201);
+    if (u.includes('/rest/v1/pos_requests')) {
+      if(m!=='GET')return json('',201);
+      // Existing fixtures without explicit activation requests represent an approved representative.
+      if(u.includes('approved=eq.true') && u.includes('user_id=eq.u-rep') && !opts.requests)
+        return json([{user_id:'u-rep',approved:true,name:'محمد'}]);
+      return json(cloud.requests);
+    }
     if (u.includes('/rest/v1/companies')) {
       if (m !== 'GET') return json('', 201);
       const id = (u.match(/id=eq\.([^&]+)/) || [])[1], ow = (u.match(/owner=eq\.([^&]+)/) || [])[1];
@@ -73,7 +92,7 @@ function fakeCloud(opts = {}) {
       const rows = JSON.parse(q.postData() || '[]');
       // denyIds: السيرفر بيرفض هالسجلات (متل لما المندوب يعدّل فاتورة عدّلها المدير قبله)
       if (opts.denyIds && rows.some(x => opts.denyIds.includes(x.id))) return json({ message: 'new row violates row-level security policy (USING expression) for table "records"' }, 403);
-      rows.forEach(x => cloud.pushed.push(x)); return json('', 201);
+      rows.forEach(x => {cloud.pushed.push(x);versions.put(x);}); return json('', 201);
     }
     if (u.includes('/rest/v1/records') && m === 'GET' && /updated_by=eq\./.test(u)) return json(opts.repSeen ? [{ updated_at: opts.repSeen }] : []);
     // opts.records: السجلات يلي بيرجّعها السيرفر بالتنزيل (بس بالتنزيل الكامل — بلا updated_at=gt)
@@ -85,7 +104,11 @@ function fakeCloud(opts = {}) {
 
 let browser = null;
 async function getBrowser() {
-  if (!browser) browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+  if (!browser) browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH}:{}),
+    // Fail closed on any unmocked external DNS request, even if a test removes a route.
+    args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']
+  });
   return browser;
 }
 // صفحة جديدة (موبايل نضيف) — state: { cloud: OWNER|REP|null, ls: {مفتاح: قيمة}, cloudOpts }
@@ -99,6 +122,11 @@ async function page(base, state = {}) {
   }, [state.cloud === undefined ? OWNER : state.cloud, state.ls || {}]);
   // state.init: سكربت بينشغّل قبل سكربتات البرنامج (مثلاً كيبورد وهمي بيصغّر visualViewport)
   if (state.init) await ctx.addInitScript(state.init);
+  // Page-specific mock routes take precedence. All other external requests are blocked.
+  await ctx.route('**/*',r=>{
+    const u=new URL(r.request().url());
+    return u.hostname==='127.0.0.1'&&u.protocol==='http:'?r.continue():r.abort('blockedbyclient');
+  });
   const p = await ctx.newPage();
   // CPU_SLOW=4 ← محاكاة جهاز أبطأ (متل موبايل ضعيف أو سيرفر GitHub)
   if (process.env.CPU_SLOW) { const c = await ctx.newCDPSession(p); await c.send('Emulation.setCPUThrottlingRate', { rate: +process.env.CPU_SLOW }); }
