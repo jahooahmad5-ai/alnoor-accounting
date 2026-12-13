@@ -94,9 +94,25 @@ let invMqFn = null, invKeyFn = null;
   if (INV_MQ.addEventListener) INV_MQ.addEventListener('change', onMq); else if (INV_MQ.addListener) INV_MQ.addListener(onMq);
   document.addEventListener('keydown', e => { if (invKeyFn) invKeyFn(e); });
 }
+// Compare the financial form's original local snapshot before mutating live records.
+// A manual pull can update the live object while a form remains open.
+function financialEditSnapshot(kind,id) {
+  const d=db[kind].find(x=>x.id===id);
+  if(!d) return null;
+  const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
+  const value=kind==='invoices'?{document:d,vouchers:db.vouchers.filter(x=>x.inv===id).slice().sort((a,b)=>a.id.localeCompare(b.id))}:d;
+  return JSON.stringify(canonical(value));
+}
+function financialEditCurrent(kind,id,baseline) {
+  if(baseline!==null && baseline===financialEditSnapshot(kind,id)) return true;
+  toast('⚠️ تغيّر المستند أو حُذف من جهاز آخر. لم تُحفظ التعديلات. احتفظ بنسخة من مسودتك قبل إعادة فتح المستند.',1);
+  return false;
+}
+
 V.invoice = (id, q, view) => {
   const orig = id === 'new' ? null : db.invoices.find(x => x.id === id);
   if (id !== 'new' && !orig) return go('#/invoices');
+  const editBaseline=orig?financialEditSnapshot('invoices',id):null;
   const inv = orig ? clone(orig) : { id: null, type: INV_TYPES[q.type] ? q.type : 'sale', date: today(), pay: 'cash', cashAcc: isSeller() ? (myBox()?.id || '') : (cashAccounts()[0]?.id || ''), party: '', cur: 'base', rate: db.settings.rate || '', lines: [], discount: 0, note: '' };
   const postingEnabled = !isSeller() && db.settings.freezeNewCosts === '1';
   const returnLink = !isSeller() && ['saleReturn','purchaseReturn'].includes(inv.type) && (postingEnabled || !!orig?.returnOf);
@@ -119,7 +135,20 @@ V.invoice = (id, q, view) => {
       // مسودة الفاتورة الجديدة بتنتسى بعد 3 ساعات (ما بتضل تطلع كل ما تفتح فاتورة)
       if (d && !orig && !(Date.now() - num(d.at) < 3 * 3600e3)) { localStorage.removeItem(DRAFT); d = null; }
       // مسودة تعديلات على فاتورة محفوظة: إذا الفاتورة انعدّلت بعدها (من جهاز تاني) المسودة قديمة — ما منرجّعها فوق التعديل الجديد
-      if (d && orig && d.base !== baseSig) { localStorage.removeItem(DRAFT); d = null; setTimeout(() => toast('ℹ️ عُدّلت الفاتورة من جهاز آخر — أُلغيت تعديلاتك القديمة التي لم تُحفظ', 1), 300); }
+      if (d && orig && (d.base !== baseSig || (d.editBaseline && d.editBaseline!==editBaseline))) {
+        // Preserve the draft before starting a new editing session; never apply it to a new base.
+        const archive=DRAFT+'_conflict_'+Date.now();
+        localStorage.setItem(archive, JSON.stringify(d));
+        localStorage.removeItem(DRAFT); d = null;
+        setTimeout(() => {
+          toast('⚠️ عُدّلت الفاتورة من جهاز آخر — حُفظت مسودتك القديمة في ملف إنقاذ',1);
+          const raw=localStorage.getItem(archive);
+          if(!raw) return;
+          const btn=document.createElement('button');btn.type='button';btn.className='btn';btn.textContent='تنزيل مسودة الفاتورة المتعارضة';
+          btn.onclick=()=>{const u=URL.createObjectURL(new Blob([raw],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='alnoor-invoice-conflict-'+id+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);};
+          if(view.isConnected) view.prepend(btn);
+        },300);
+      }
       if (d && Array.isArray(d.lines) && d.lines.length) {
         Object.assign(inv, d.inv, { lines: d.lines.filter(l => db.items.some(x => x.id === l.item)) });
         draftPay = num(d.payment); restored = orig ? true : inv.lines.length > 0;
@@ -299,7 +328,7 @@ V.invoice = (id, q, view) => {
     {
       try {
         if (!dirty) localStorage.removeItem(DRAFT);
-        else localStorage.setItem(DRAFT, JSON.stringify({ lines: inv.lines, payment: val('payment'), inv: fields, at: Date.now(), base: baseSig }));
+        else localStorage.setItem(DRAFT, JSON.stringify({ lines: inv.lines, payment: val('payment'), inv: fields, at: Date.now(), base: baseSig, editBaseline }));
       } catch (e) { /* */ }
     }
     // عدد القطع: صغير فوق عاليسار (بشريط البرنامج)، وبالكمبيوتر جنب العنوان
@@ -823,6 +852,7 @@ V.invoice = (id, q, view) => {
   let savedAt = 0;
   const doSave = async (andNew, print, target) => {
     if (!canSaveDocument() || Date.now() - savedAt < 2000) return; // منع الحفظ المكرر بكبستين ورا بعض
+    if(orig && !financialEditCurrent('invoices',id,editBaseline)) return;
     const lines = inv.lines.filter(l => l.item && num(l.qty) > 0).map(l => ({ item: l.item, qty: num(l.qty), price: num(l.price), cp: num(l.cp), ...(l.vn ? { vn: l.vn } : {}) }));
     if (!lines.length) return toast('أضف مادة واحدة على الأقل بكمية صحيحة', 1);
     const pay = val('pay'), party = val('party'), cashAcc = val('cashAcc');
@@ -1056,7 +1086,7 @@ V.invoice = (id, q, view) => {
     print: () => printDoc(invoiceHtml(orig)),
     wa: () => (isSeller() ? repWaAsk('invoices', orig) : waSendDoc('invoices', orig)),
     receipt: () => window.Receipt && Receipt.open(orig),
-    del: async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id) || db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; const remaining=db.invoices.filter(x=>x.id!==orig.id); try { checkFrozenInventoryChange({...db,invoices:remaining}); } catch(e) { return toast(e.message,1); } db.invoices = remaining; db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
+    del: async () => { if (!canSaveDocument()) return; if (!financialEditCurrent('invoices',id,editBaseline)) return; if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (validCostPosting(orig) || db.invoices.some(d=>d.returnOf===orig.id) || db.vouchers.some(v=>validFxSettlement(v)?.invoiceId===orig.id)) return toast('لا يمكن حذف مستند بتكلفة مثبتة أو مرتبط بمرتجع؛ استخدم مستنداً تصحيحياً',1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; const remaining=db.invoices.filter(x=>x.id!==orig.id); try { checkFrozenInventoryChange({...db,invoices:remaining}); } catch(e) { return toast(e.message,1); } db.invoices = remaining; db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
   });
   // ما في طلعة من الفاتورة إلا بالحفظ أو الحذف (أو التراجع عن التعديلات على فاتورة محفوظة)
   leaveGuard = {
