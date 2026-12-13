@@ -1,0 +1,29 @@
+name: R8 basic release checks
+on:
+  push:
+    branches:
+      - qa/aln029-r8-basic-release
+permissions:
+  contents: read
+jobs:
+  isolated-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/build-qa.cjs
+      - run: node scripts/check-r8-qa.cjs
+  stock-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/run.js aln029-stock-valuation
