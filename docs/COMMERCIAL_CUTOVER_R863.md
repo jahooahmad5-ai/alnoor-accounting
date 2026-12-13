@@ -14,3 +14,6 @@ On disposable synthetic legacy data: use exact 7.62 baseline and the candidate r
 Preserve pre- and post-cutover backups and pending documents. Frontend rollback only if compatible with current server and known sealed bundle; 7.62 is not certified compatible with new schema/fence. If incompatible, stop affected writes and use tested recovery; never restore old database over new transactions. Need actual commercial A→B→A rehearsal with synthetic records; QA Chromium asset fixture alone insufficient.
  
 Release STOP on any lost/duplicate document, balance mismatch, isolation failure, unverified backup, pending device, unsafe legacy write or unapproved production destination. No merge, production deployment, or migration approved.
+
+## Packaging result and browser rehearsal
+Commercial packaging run 49155688862 succeeded: 53 verified manifest paths, 21 bootstrap scripts, fake origin/API, temporary output deleted. Added actual legacy git baseline 7.62 browser → failed new worker installation → 7.71 on same isolated origin, with offline local ledger, account rollups/stock/totals, exact update checkpoint and new offline invoice. This does not test real cloud or production schema, and is pending until CI reports results. The rehearsal branch has deployment disabled; no live changes.
