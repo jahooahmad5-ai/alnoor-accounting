@@ -11,6 +11,39 @@ const Cloud = (() => {
   let st = (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })();
   st.dirty = st.dirty || {};
   let snap = null, busy = false, lastErr = '', debounce = null;
+  const financialKind = k => k === 'invoices' || k === 'vouchers';
+  // Revision tokens are scoped to this company and never taken from a backup.
+  function versionScope() {
+    if (st.docVersionCompany !== st.company) {
+      st.docVersionCompany = st.company;
+      st.docVersions = {};
+      st.docConflict = null;
+      st.lastPull = null;
+      st.privateRev = null;
+    }
+    st.docVersions = st.docVersions || {};
+    return st.docVersions;
+  }
+  const docRevision = k => versionScope()[k] || null;
+  function collectVersion(out, r) {
+    if (!financialKind(r.kind) || st.dirty[r.kind + '/' + r.id] || r.data?.stockOnly) return;
+    if (typeof r.updated_at !== 'string' || !Number.isFinite(Date.parse(r.updated_at))) return;
+    if (!r.deleted && !cleanDoc(r.kind, r.data, r.id)) return;
+    out[r.kind + '/' + r.id] = r.updated_at;
+  }
+  function commitVersions(out) { Object.assign(versionScope(), out); }
+  function pendingExport() {
+    const cur = recs();
+    return { format: 'alnoor-pending-operations-v1', company: st.company,
+      conflict: st.docConflict || null, at: new Date().toISOString(),
+      records: Object.keys(st.dirty).map(k => ({ key:k, data:cur[k] ? JSON.parse(cur[k]) : null,
+        deleted: !cur[k], expected_updated_at: docRevision(k) })) };
+  }
+  function exportPending() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(pendingExport(),null,2)],{type:'application/json'}));
+    const a=document.createElement('a'); a.href=url; a.download='alnoor-pending-operations-'+Date.now()+'.json';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
 
   const saveSt = () => { try { localStorage.setItem(SKEY, JSON.stringify(st)); return true; } catch (e) { return false; } };
   const cfg = () => {
@@ -122,6 +155,7 @@ const Cloud = (() => {
 
   /* ---------- رفع وتنزيل ---------- */
   async function push() {
+    versionScope();
     if (expired()) return; // الاشتراك خلص: السيرفر رح يرفض — منخلّي التعديلات لحتى يتجدد
     if (window.Store && (await Store.flush()) === false) throw new Error('تعذّر تأكيد الحفظ على الجهاز — لم تُرفع التغييرات بعد');
     if (!saveSt()) throw new Error('تعذّر حفظ قائمة المزامنة على الجهاز');
@@ -151,6 +185,44 @@ const Cloud = (() => {
       sent[k] = cur[k];
       return { company_id: st.company, kind, id, data: cur[k] ? JSON.parse(cur[k]) : null, deleted: !cur[k] };
     });
+    if (rows.some(r => financialKind(r.kind))) {
+      // All pending dependencies and documents share one transaction. Never fall back
+      // to the legacy unconditional upsert if this RPC fails or reports a conflict.
+      const company=st.company, user=st.session?.uid;
+      const records=rows.map(({company_id,...r}) => ({...r,
+        ...(financialKind(r.kind) ? {expected_updated_at:docRevision(r.kind+'/'+r.id)} : {})}));
+      if(records.length>10000) throw new Error('عمليات كثيرة معلّقة — صدّرها قبل المتابعة');
+      const result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',
+        body:JSON.stringify({p_company:company,p_records:records})});
+      if(st.company!==company || st.session?.uid!==user) throw new Error('تغيّرت جلسة المزامنة');
+      if(result?.status==='conflict') {
+        st.docConflict={company,kind:result.document?.kind,id:result.document?.id,at:Date.now()};
+        if(!saveSt()) throw new Error('تعذّر حفظ تنبيه التعارض — العمليات الأصلية باقية');
+        toast('⚠️ تعارض تعديل مستند: بقي تعديلك محفوظاً على الجهاز ولم يُستبدل تعديل السحابة',1);
+        throw new Error('تعارض مستند — صدّر العمليات المعلّقة قبل أي استبدال للبيانات');
+      }
+      if(result?.status!=='saved' || !Array.isArray(result.documents)) throw new Error('رد حفظ المستندات غير صالح');
+      const expected=rows.filter(r=>financialKind(r.kind)), versions={};
+      for(const r of result.documents) {
+        const k=r.kind+'/'+r.id;
+        if(!expected.some(x=>x.kind===r.kind && x.id===r.id) || versions[k] ||
+          !['saved','unchanged'].includes(r.status) || typeof r.updated_at!=='string' || !Number.isFinite(Date.parse(r.updated_at)))
+          throw new Error('رد إصدار مستند غير صالح — بقيت العمليات معلّقة');
+        versions[k]=r.updated_at;
+      }
+      if(Object.keys(versions).length!==expected.length) throw new Error('رد حفظ ناقص — بقيت العمليات معلّقة');
+      const oldVersions={...versionScope()},oldDirty={...st.dirty},oldConflict=st.docConflict;
+      commitVersions(versions);
+      const now=recs();
+      keys.forEach(k=>{if(now[k]===sent[k]) delete st.dirty[k];});
+      st.docConflict=null;
+      if(!saveSt()) {
+        st.docVersions=oldVersions;st.dirty=oldDirty;st.docConflict=oldConflict;
+        throw new Error('لم يُحفظ تأكيد المزامنة على الجهاز — ستُعاد المحاولة دون تكرار');
+      }
+      if(!st.owner) await sendRejects();
+      return;
+    }
     const up = list => http('/rest/v1/records?on_conflict=company_id,kind,id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(list) });
     const denied = e => e && (e.status === 403 || e.status === 401 && /row-level|policy/i.test(e.message) || /row-level security|violates/i.test(e.message));
     for (let i = 0; i < rows.length; i += 400) {
@@ -333,6 +405,7 @@ const Cloud = (() => {
   async function pullPrivate(mode) {
     if(!mode.name || typeof mode.revision!=='string') throw new Error('هوية نقطة البيع غير مؤكدة');
     if(st.privateSales===st.company && db.__salesProjection===st.company && st.privateRev===mode.revision && !pullNeedsWrite) return false;
+    const versions={};
     const company=st.company, staged={...seed(),__salesProjection:company,accounts:[],items:[],groups:[],invoices:[],vouchers:[],entries:[],transfers:[],seq:{...db.seq}};
     let kind='',id='';
     for(;;) {
@@ -347,6 +420,7 @@ const Cloud = (() => {
         const d=(kind==='invoices'||kind==='vouchers')?cleanDoc(kind,row.data,id):row.data;
         if(!d || d.id!==id) throw new Error('تعذّر قراءة سجل من نقطة البيع؛ بقيت البيانات المحلية محفوظة');
         staged[kind].push(d);
+        collectVersion(versions,row);
       }
       if(rows.length<500) break;
     }
@@ -370,6 +444,7 @@ const Cloud = (() => {
     if(window.Store) { if(!(await Store.write(raw))) throw new Error('تعذّر حفظ نسخة نقطة البيع؛ لم تُستبدل البيانات'); }
     else localStorage.setItem(DBKEY,raw);
     db=staged; _eng=null; _acc=null; snap=recs();
+    commitVersions(versions);
     st.privateSales=company;st.privateRev=mode.revision;st.lastPull=null;pullNeedsWrite=false;
     try{localStorage.setItem('daftar_rep_name',mode.name);}catch(e){/* scope is server-enforced */}
     if(!saveSt()) throw new Error('تعذّر حفظ حالة خصوصية نقطة البيع');
@@ -377,8 +452,10 @@ const Cloud = (() => {
     return changed;
   }
   async function pull() {
+    versionScope();
     const mode=await privacyMode();
     if(mode.enabled) return pullPrivate(mode);
+    const versions={};
     const leavingPrivacy=!!(st.privateSales||db.__salesProjection);
     if(leavingPrivacy) st.lastPull=null;
     let changed = false, first = true, since = st.lastPull, newest = st.lastPull, remoteSeq = null, cursor=null;
@@ -403,6 +480,7 @@ const Cloud = (() => {
         if (seen && r.kind === 'accounts' && !r.deleted) seen.add(r.id);
         if (all && !r.deleted && r.data) all.add(r.kind + '/' + r.id);
         if (apply(r)) changed = true;
+        collectVersion(versions,r);
         since = r.updated_at;
         if (!newest || new Date(r.updated_at) > new Date(newest)) newest = r.updated_at;
       }
@@ -445,11 +523,12 @@ const Cloud = (() => {
       pullNeedsWrite = false;
       $('#coName').textContent = db.settings.company;
     }
+    commitVersions(versions);
     st.lastPull = newest;
     if(leavingPrivacy) { st.privateSales=null; st.privateRev=null; }
     snap = recs();
     if (remoteSeq && Object.keys(db.seq).some(x => (remoteSeq[x] || 0) < db.seq[x])) st.dirty['seq/main'] = 1;
-    saveSt();
+    if(!saveSt()) throw new Error('تعذّر حفظ حالة تنزيل المستندات');
     return changed;
   }
   /* ---------- موبايل نقطة البيع خسر جلسته ----------
@@ -543,6 +622,7 @@ const Cloud = (() => {
     return true;
   }
   async function sync(manual) {
+    versionScope();
     if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
     if (configured() && !st.session && st.company && !st.owner && st.posReq && navigator.onLine) await relink(manual);
     if (!linked() || busy) return;
@@ -659,8 +739,21 @@ const Cloud = (() => {
     const what = s.docs ? `${s.docs} فاتورة/سند` : `${s.n} تغيير`;
     bar.innerHTML = `<b>⚠️ يوجد ${what} لم ${seller ? 'تصل إلى المدير' : 'تُرفع إلى السحابة'} منذ ${agoH(s.oldest)}</b><br><small>إذا فُقد الجهاز الآن فستضيع — ${off ? 'شغّل الإنترنت' : 'اضغط مزامنة'}</small><div><button class="btn pri" data-a="sync">🔄 مزامنة الآن</button></div>`;
   }
+  function conflictBar() {
+    let bar=document.getElementById('documentConflictBar');
+    const active=st.docConflict && st.docConflict.company===st.company && pending();
+    if(!active) { if(bar) bar.remove(); return; }
+    if(!bar) {
+      bar=document.createElement('div');bar.id='documentConflictBar';
+      bar.style.cssText='padding:12px;border:2px solid #b45309;background:#fff7ed;color:#78350f;position:sticky;top:0;z-index:1000';
+      const msg=document.createElement('p');msg.textContent='⚠️ تعارض في المزامنة. تعديلاتك محفوظة على هذا الجهاز ولم تُرفع. لا تستعد نسخة احتياطية ولا تمسح بيانات التطبيق قبل حفظ العمليات المعلقة.';
+      const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='تنزيل العمليات المعلقة';b.onclick=exportPending;
+      bar.append(msg,b);document.body.prepend(bar);
+    }
+  }
   function pill() {
     staleBar();
+    conflictBar();
     const p = $('#syncPill'); if (!p) { homeBtn(); return; }
     if (!linked()) { p.hidden = true; homeBtn(); return; }
     p.hidden = false;
@@ -1075,6 +1168,7 @@ const Cloud = (() => {
   }
 
   /* ---------- الإقلاع ---------- */
+  versionScope();
   snap = recs();
   window.addEventListener('online', () => { lastErr = ''; sync(); });
   window.addEventListener('offline', pill);
@@ -1088,7 +1182,7 @@ const Cloud = (() => {
 
   // عضو بشركة مش صاحبها (متل المندوب) = وضع البيّاع تلقائياً على موبايله
   if (typeof applySellerUI === 'function') setTimeout(() => { applySellerUI(); route(); }, 0); // كمان شاشة القفل بتحتاج Cloud جاهز
-  return { track, card, sync, pill, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, info: () => ({ bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', userId: st.session?.uid || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
+  return { track, card, sync, pill, exportPending, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, info: () => ({ bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', userId: st.session?.uid || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
 })();
 window.Cloud = Cloud;
 if (/^#\/settings/.test(location.hash)) route();
