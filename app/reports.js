@@ -184,18 +184,24 @@ V.report = (type, q, view) => {
 
   if (type === 'stock') {
     filters = [{ k: 'g', l: 'المجموعة', t: 'select', opts: [['', 'كل المجموعات'], ...grpOpts().slice(1)] }];
-    const st = engine().stock; let tc = 0, ts = 0;
+    const st = engine().stock, valuation=inventoryBookReview(); let tc = 0, ts = 0;
     const gids = q.g ? new Set(grpDesc(q.g)) : null;
     // إذا في سيارات مندوبين: عمود للمحل وعمود لكل سيارة (الكمية = مجموعهن)
     const locs = [...new Set(Object.values(st).flatMap(s => Object.keys(s.loc || {}).filter(k => k !== SHOP && Math.abs(s.loc[k]) > 1e-9)).concat(activeCars().map(carKey)))];
     const locCols = locs.length ? [SHOP, ...locs] : [];
     const rows = [...db.items].sort(byCode).filter(i => !gids || gids.has(i.group)).map(i => {
-      const s = st[i.id] || { qty: 0, avg: 0, loc: {} }, c = s.qty * s.avg, sv = s.qty * num(i.sellPrice); tc += c; ts += sv;
+      const s = st[i.id] || { qty: 0, avg: 0, loc: {} }, c = valuation.byItem[i.id]||0, sv = s.qty * num(i.sellPrice); tc += c; ts += sv;
       return `<tr><td class="n">${esc(i.code)}</td><td>${esc(i.name)}</td><td>${esc(i.unit || '')}</td>${locCols.map(k => `<td class="n">${fmt((s.loc || {})[k] || 0)}</td>`).join('')}<td class="n">${fmt(s.qty)}</td><td class="n">${fmt(s.avg)}</td><td class="n">${fmt(c)}</td><td class="n">${fmt(i.sellPrice)}</td><td class="n">${fmt(sv)}</td></tr>`;
     }).join('');
     const shortages=stockShortages(st,db.items.filter(i=>!gids||gids.has(i.group)));
     const warning=shortages.length?`<div class="card" style="border:2px solid #b45309"><h3>⚠️ عجز المخزون — ${shortages.length} مادة</h3><p>هذه الكميات محسوبة من العمليات المحفوظة. راجع الجرد والفواتير والنقل قبل أي تسوية؛ لا تُنشأ مشتريات أو قيود تلقائياً.</p>${table(['المادة','إجمالي الكمية','المواقع السالبة'],shortages.map(x=>`<tr><td><a href="#/report/itemcard?item=${encodeURIComponent(x.id)}">${esc(x.name)}</a></td><td class="n">${fmt(x.total)}</td><td>${x.locations.map(l=>esc(locName(l.location))+' : '+fmt(l.qty)).join('، ')||'—'}</td></tr>`).join(''))}</div>`:'';
-    body = warning + table(['الرمز', 'المادة', 'الوحدة', ...locCols.map(k => esc(locName(k))), locCols.length ? 'المجموع' : 'الكمية', 'متوسط الكلفة', 'القيمة بالكلفة', 'سعر المبيع', 'القيمة بسعر المبيع'], rows,
+    const valuationNote='<p class="muted">القيمة الدفترية محسوبة من تكاليف حركات المواد؛ متوسط الكلفة التشغيلي قد يختلف عن قيمة الرصيد عند العجز أو التسويات.</p>';
+    const valuationWarnings=valuation.differences.filter(x=>!gids||gids.has(db.items.find(i=>i.id===x.id)?.group));
+    const discrepancy=valuationWarnings.length||valuation.unallocated||valuation.problems.length
+      ? '<div class="card"><h3>⚠️ فروقات تقييم تحتاج مراجعة</h3>'+valuationWarnings.map(x=>'<p>'+esc(db.items.find(i=>i.id===x.id)?.name||x.id)+' — دفتري: '+fmt(x.value)+'؛ كمية × متوسط: '+fmt(x.averageValue)+'؛ فرق: '+fmt(x.difference)+'</p>').join('')
+        +(valuation.unallocated?'<p>فرق غير موزع بين مجموع حركات المواد وحساب المخزون (كل المجموعات): '+fmt(valuation.unallocated)+'</p>':'')
+        +valuation.problems.map(x=>'<p>'+esc(x)+'</p>').join('')+'</div>':'';
+    body = warning + valuationNote + discrepancy + table(['الرمز', 'المادة', 'الوحدة', ...locCols.map(k => esc(locName(k))), locCols.length ? 'المجموع' : 'الكمية', 'متوسط الكلفة', 'القيمة الدفترية', 'سعر المبيع', 'القيمة بسعر المبيع'], rows,
       `<tr><td colspan="${5 + locCols.length}">الإجمالي</td><td class="n">${fmt(tc)}</td><td></td><td class="n">${fmt(ts)}</td></tr>`);
   }
 
