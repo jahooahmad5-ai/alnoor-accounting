@@ -67,12 +67,21 @@ function backupFileLedger(raw) {
     throw new Error('النسخة تخص شركة أخرى — لم يتم استبدال البيانات');
   return raw.db;
 }
+function hasUserData(d = db) {
+  if (!d) return false;
+  const std = new Set(seed().accounts.map(a => a.id));
+  return ['items','invoices','vouchers','entries','transfers'].some(k => (d[k] || []).length > 0) ||
+    (d.accounts || []).some(a => !std.has(a.id));
+}
 const bkOk = () => !!(window.Store && Store.info().idb) && !isSeller();
 async function autoBackup(force) {
-  if (!bkOk() || window.__tabInactive) return;
+  // لا نسخة فارغة ومضللة: قبل ما تنزل بيانات الشركة أو على دفتر جديد ما فيه شي
+  if (!bkOk() || window.__tabInactive || !hasUserData()) return;
   try {
     const key = 'bak:' + today(), have = await Store.keys('bak:');
-    if (!have.includes(key) || force) await Store.put(key, JSON.stringify({ at: Date.now(), company: backupCompany(), db }));
+    const old = have.includes(key) ? await Store.get(key) : null;
+    const stale = old && !hasUserData(JSON.parse(old).db);
+    if (!old || stale || force) await Store.put(key, JSON.stringify({ at: Date.now(), company: backupCompany(), db }));
     const days = (await Store.keys('bak:')).filter(k => /^bak:\d{4}-\d\d-\d\d$/.test(k)).sort().reverse();
     for (const k of days.slice(AUTO_DAYS)) await Store.del(k);
   } catch (e) { /* ما منوقّف البرنامج إذا ما زبطت النسخة */ }
@@ -106,7 +115,20 @@ function backupReplacementAllowed() {
     toast('الاستعادة والمسح لشركة مرتبطة بالسحابة موقوفان مؤقتاً لحماية عمليات الأجهزة الأخرى — تنزيل النسخ متاح',1);
     return false;
   }
+  // بعد تسجيل الخروج بتضل بيانات الشركة عالجهاز: ما بتنستبدل من دون حساب مالكها
+  if(ci?.dataCompany){
+    toast('سجّل الدخول أولاً — لا يمكن استبدال بيانات شركة بعد تسجيل الخروج',1);
+    return false;
+  }
   return true;
+}
+// استعادة نسخة: المحلي غير المرتبط كما كان؛ الشركة المرتبطة عبر الاستعادة الطارئة على الخادم فقط
+async function restoreLedger(d, source) {
+  const ci = window.Cloud ? Cloud.info() : null;
+  if (!ci?.company || !ci.restoreFence || !ci.owner) return await replaceLedgerSafely(d);
+  if (!canSaveDocument()) return false;
+  try { return await Cloud.emergencyRestore(d, source); }
+  catch (e) { toast(e.message, 1); return false; }
 }
 async function replaceLedgerSafely(d) {
   if(!canSaveDocument()||!backupReplacementAllowed())return false;
@@ -188,7 +210,7 @@ async function autoBackupCard(el) {
       return;
     }
     const label = it.k === 'bak:pre' ? 'الحالة التي كانت قبل آخر استرجاع' : 'يوم ' + it.k.slice(4);
-    if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\nهذا الاستبدال متاح للبيانات المحلية غير المرتبطة فقط.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
+    if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\n${window.Cloud && Cloud.info().company ? 'لشركة مرتبطة: استعادة طارئة على الخادم للمالك فقط، وتُعزل العمليات غير المرفوعة على الأجهزة الأخرى.' : 'يُستبدل دفتر هذا الجهاز فقط.'}\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
     b.disabled = true;
     try {
       if (!canSaveDocument()) { b.disabled = false; return; }
@@ -196,7 +218,7 @@ async function autoBackupCard(el) {
       const d = backupFileLedger(backupFilePayload(saved.db,saved.company || null));
       if (!validBackup(d)) throw new Error('النسخة تالفة');
       // Keep the current database, even when returning to the last restore point.
-      if (!(await replaceLedgerSafely(d))) { b.disabled = false; return; }
+      if (!(await restoreLedger(d, saved.company || null))) { b.disabled = false; return; }
       toast('✓ رجعت البيانات ل' + label); go('#/');
     } catch (err) { toast('تعذّر الاسترجاع: ' + (err && err.message || err), 1); b.disabled = false; }
   };
@@ -246,8 +268,8 @@ async function cloudBackupCard(el) {
       return;
     }
     if (!validBackup(d)) return toast('النسخة تالفة', 1);
-    if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nالاستعادة لشركة مرتبطة بالسحابة موقوفة مؤقتاً لحماية عمليات الأجهزة الأخرى. يمكنك تنزيل النسخة بدلاً من ذلك.\n\nمتابعة؟`)) return;
-    if (!(await replaceLedgerSafely(d))) return;
+    if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nاستعادة طارئة على الخادم للمالك فقط: تُعزل العمليات غير المرفوعة على الأجهزة الأخرى.\n\nمتابعة؟`)) return;
+    if (!(await restoreLedger(d, ci.company))) return;
     toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };
 }

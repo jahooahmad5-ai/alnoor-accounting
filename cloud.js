@@ -96,6 +96,8 @@ const Cloud = (() => {
       throw new Error('تغيّرت جلسة الدخول — أُلغيت العملية القديمة');
     const h = { apikey: key, 'Content-Type': 'application/json', ...(opt.headers || {}) };
     if (auth) h.Authorization = 'Bearer ' + session.access_token;
+    // حاجز الاستعادة على الخادم: البروتوكول وجيل الاستعادة المعروف لهالشركة
+    if (path.startsWith('/rest/')) { h['x-alnoor-protocol'] = '2'; h['x-alnoor-generation'] = String((st.company && st.genCompany === st.company && st.gen) || 0); }
     let r;
     try { r = await fetch(url + path, { ...opt, headers: h }); }
     catch (e) { throw new Error('تعذّر الاتصال بالسيرفر (تحقق من الإنترنت أو رابط المشروع)'); }
@@ -702,7 +704,7 @@ const Cloud = (() => {
       [d.party, d.acc].forEach(id => { const a = id && db.accounts.find(x => x.id === id); if (a) names[id] = a.name; });
       (d.lines || []).forEach(l => { const it = db.items.find(x => x.id === l.item); if (it) names[l.item] = it.name; });
     });
-    return { company: st.company, at: Date.now(), docs, names, cur: db.settings.currency || 'ل.س', fx: db.settings.currency2 || '$' };
+    return { company: st.company, gen: (st.genCompany === st.company && st.gen) || 0, at: Date.now(), docs, names, cur: db.settings.currency || 'ل.س', fx: db.settings.currency2 || '$' };
   }
   const readStash = () => { try { return JSON.parse(localStorage.getItem(STASH) || 'null'); } catch (e) { return null; } };
   function keepStash(x) {
@@ -765,6 +767,99 @@ const Cloud = (() => {
     localStorage.setItem(key, name);
     return true;
   }
+  /* ---------- جيل الاستعادة: بعد استعادة طارئة، المعلّق القديم بينعزل وما بيرتفع لحاله ---------- */
+  const QUAR = 'daftar_restore_quarantine';
+  const readQuarantine = () => { try { return JSON.parse(localStorage.getItem(QUAR) || '[]'); } catch (e) { return []; } };
+  // null = الخادم لسا بلا ترحيل R8.3
+  async function genFetch(company) {
+    try {
+      const g = await http('/rest/v1/rpc/restore_generation', { method: 'POST', body: JSON.stringify({ p_company: company }) });
+      return Number.isSafeInteger(g) && g >= 0 ? g : null;
+    }
+    catch (e) { if (e.status === 404) return null; throw e; }
+  }
+  function quarantine(from, to) {
+    const cur = recs();
+    const docs = Object.keys(st.dirty).filter(k => !k.startsWith('seq/')).map(k => ({ key: k, data: cur[k] ? JSON.parse(cur[k]) : null }));
+    const rejected = (st.rejQ || []).filter(x => x.company === st.company);
+    if (docs.length || rejected.length) {
+      const all = readQuarantine();
+      all.push({ company: st.company, user: st.session?.uid, at: Date.now(), from, to, docs, rejected });
+      // إذا ما انحفظت النسخة المعزولة: ما منمسح شي
+      localStorage.setItem(QUAR, JSON.stringify(all));
+    }
+    for (const { key } of docs) {
+      const i = key.indexOf('/'), kind = key.slice(0, i), id = key.slice(i + 1);
+      if (KINDS.includes(kind)) db[kind] = db[kind].filter(x => x.id !== id);
+      delete versionScope()[key];
+    }
+    st.dirty = {}; st.rejQ = (st.rejQ || []).filter(x => x.company !== st.company);
+    st.docConflict = null; st.lastPull = null; st.privateRev = null; st.collFullAt = 0; st.fullPush1 = 1;
+  }
+  async function applyGeneration() {
+    const company = st.company, g = await genFetch(company);
+    if (g === null || st.company !== company) return false;
+    const known = st.genCompany === company ? st.gen : null;
+    if (known === g) return false;
+    const changed = known !== null || g !== 0;
+    if (changed) {
+      quarantine(known, g);
+      snap = recs();
+      const j = JSON.stringify(db);
+      if (window.Store) { if (!(await Store.write(j))) throw new Error('تعذّر حفظ البيانات بعد الاستعادة'); } else localStorage.setItem(DBKEY, j);
+      _eng = null; _acc = null;
+    }
+    st.gen = g; st.genCompany = company;
+    if (!saveSt()) throw new Error('تعذّر حفظ جيل الاستعادة على الجهاز');
+    return changed;
+  }
+  function quarantineBar() {
+    let bar = document.getElementById('quarantineBar');
+    const list = linked() ? readQuarantine().filter(x => x.company === st.company && x.user === st.session?.uid && !x.seen) : [];
+    if (!list.length) { bar?.remove(); return; }
+    if (!bar) {
+      bar = document.createElement('div'); bar.id = 'quarantineBar'; bar.setAttribute('role', 'alert');
+      bar.style.cssText = 'padding:12px;border:2px solid #b91c1c;background:#fef2f2;color:#7f1d1d';
+      bar.innerHTML = '<p data-msg></p><button type="button" class="btn" data-a="dl">⬇️ تنزيل العمليات المعزولة</button> <button type="button" class="btn" data-a="ok">اطلعت</button>';
+      bar.onclick = e => {
+        const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+        const all = readQuarantine(), mine = all.filter(x => x.company === st.company && x.user === st.session?.uid);
+        if (a === 'dl') {
+          const url = URL.createObjectURL(new Blob([JSON.stringify(mine, null, 1)], { type: 'application/json' }));
+          const l = document.createElement('a'); l.href = url; l.download = 'alnoor-quarantined-' + Date.now() + '.json';
+          document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000); return;
+        }
+        mine.forEach(x => { x.seen = Date.now(); }); // بتضل محفوظة
+        localStorage.setItem(QUAR, JSON.stringify(all)); quarantineBar();
+      };
+      document.body.prepend(bar);
+    }
+    const n = list.reduce((z, x) => z + x.docs.filter(d => /^(invoices|vouchers|transfers|entries)\//.test(d.key)).length + x.rejected.length, 0);
+    bar.querySelector('[data-msg]').textContent = '⚠️ استعاد المدير بيانات الشركة. ' + n + ' مستند لم يكن قد رُفع من هذا الجهاز عُزل ولم يُرفع. نزّله وراجعه مع المدير قبل إعادة إدخاله.';
+  }
+  async function emergencyRestore(d, source) {
+    const company = st.company, name = st.companyName;
+    if (!linked() || !st.owner) throw new Error('الاستعادة الطارئة لمالك الشركة فقط');
+    if (source !== company) throw new Error('النسخة تخص شركة أخرى أو بلا معرّف — لم يتم استبدال البيانات');
+    if (!navigator.onLine) throw new Error('الاستعادة الطارئة تحتاج اتصالاً بالإنترنت');
+    await sync(true);
+    if (busy || pending() || st.docConflict) throw new Error('أكمل المزامنة والمراجعة على هذا الجهاز أولاً');
+    const g = await genFetch(company);
+    if (g === null) throw new Error('الاستعادة والمسح لشركة مرتبطة بالسحابة موقوفان مؤقتاً لحماية عمليات الأجهزة الأخرى — تنزيل النسخ متاح');
+    const typed = prompt('⚠️ استعادة طارئة: ستُستبدل بيانات الشركة في السحابة، وستُعزل العمليات غير المرفوعة على الأجهزة الأخرى.\nاكتب اسم الشركة للتأكيد: ' + name);
+    if (typed === null) return false;
+    const reason = prompt('سبب الاستعادة:');
+    if (reason === null) return false;
+    if (!(await snapshotPre())) throw new Error('تعذّر حفظ نسخة الإنقاذ — لم تتم الاستعادة');
+    const rows = [];
+    for (const k of KINDS) for (const r of d[k] || []) rows.push({ kind: k, id: String(r.id), data: r });
+    rows.push({ kind: 'settings', id: 'main', data: { ...seed().settings, ...d.settings } });
+    if (st.company !== company) throw new Error('تغيّرت الشركة');
+    await http('/rest/v1/rpc/emergency_restore', { method: 'POST', body: JSON.stringify({ p_company: company, p_source_company: source, p_expected_generation: g, p_confirm_name: typed.trim(), p_reason: reason, p_records: rows }) });
+    st.gen = g + 1; st.genCompany = company; st.fullPush1 = 1; saveSt();
+    await openCompany({ id: company, name, owner: st.session.uid });
+    return true;
+  }
   async function sync(manual) {
     versionScope();
     if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
@@ -798,6 +893,7 @@ const Cloud = (() => {
         }
       }
       await subCheck();
+      const restored = await applyGeneration();
       // Validate the signed-in representative before uploading. Existing queued
       // financial documents must never be silently relabelled.
       let identityChanged = !st.owner && await syncRepIdentity();
@@ -808,6 +904,7 @@ const Cloud = (() => {
       if (!st.owner) forcePull = await collCheck();
       // Collector status may have changed; recheck only when that happens.
       if (forcePull && !st.owner) identityChanged = (await syncRepIdentity()) || identityChanged;
+      if (restored) forcePull = true;
       if (st.coll && (forcePull || !st.collFullAt || Date.now() - st.collFullAt > 6e5 || manual)) st.lastPull = null;
       // وإنت جوّا فاتورة أو قيد (أو نافذة مفتوحة) منرفع شغلك بس وما منلمس شي — منكمّل التنزيل لما تطلع
       let changed = false;
@@ -1252,6 +1349,7 @@ const Cloud = (() => {
     staleBar();
     conflictBar();
     repRemovalBar();
+    quarantineBar();
     const p = $('#syncPill'); if (!p) { homeBtn(); return; }
     if (!linked()) { p.hidden = true; homeBtn(); return; }
     p.hidden = false;
@@ -1335,7 +1433,8 @@ const Cloud = (() => {
           await http('/rest/v1/companies', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, name }) });
           // محل جديد بيبلّش فاضي: ولا شي من بيانات محل تاني كان على هالموبايل بيرتفع لعنده
           // (تسجيل الخروج ما بيمسح الموبايل) — وبنحفظ نسخة «قبل آخر رجوع» احتياط
-          if (gate) {
+          // بيانات شركة سابقة ما بترتفع لشركة جديدة
+          if (gate || st.dataCompany) {
             if (typeof snapshotPre === 'function' && !(await snapshotPre())) throw new Error('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات');
             db = seed(); db.settings.company = name;
             if (!(await save())) throw new Error('تعذّر حفظ الشركة على الجهاز');
@@ -1371,7 +1470,7 @@ const Cloud = (() => {
     $('#cOut', el).onclick = async e => {
       const b = e.target; b.disabled = true;
       const ok = await safeLogout();
-      if (ok) { if (/^#\/(pos|sellersetup)/.test(location.hash)) route(); else rerender(); }
+      if (ok) { if (/^#\/settings/.test(location.hash)) route(); if (/^#\/(pos|sellersetup)/.test(location.hash)) route(); else rerender(); }
       else { b.disabled = false; rerender(); }
     };
     // خروج ومسح: بس بعد ما يتأكد إنه كل شي ارتفع عالسحابة (ما بيضيع شي)
@@ -1428,6 +1527,8 @@ const Cloud = (() => {
     Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false });
     db = { ...seed(), accounts: [], items: [], groups: [], invoices: [], vouchers: [], entries: [], seq: {} };
     try {
+      const gen = await genFetch(c.id);
+      if (gen !== null) { st.gen = gen; st.genCompany = c.id; }
       if (!st.owner) { await collCheck(); await syncRepIdentity(); } // canonical identity before first pull
       await pull();
       if (!db.accounts.length && st.owner) {
@@ -1440,7 +1541,11 @@ const Cloud = (() => {
       $('#coName').textContent = db.settings.company;
       // مبيعات كانت محفوظة من قبل ما ينوقف هالموبايل: بترجع وبترتفع هلق
       const sx = readStash();
-      if (sx && sx.company === c.id) {
+      if (sx && sx.company === c.id && gen !== null && (sx.gen || 0) !== gen) {
+        const all = readQuarantine();
+        all.push({ company: c.id, user: st.session.uid, at: Date.now(), from: sx.gen || 0, to: gen, docs: sx.docs.map(({ kind, ...d }) => ({ key: kind + '/' + d.id, data: d })), rejected: [] });
+        localStorage.setItem(QUAR, JSON.stringify(all)); localStorage.removeItem(STASH);
+      } else if (sx && sx.company === c.id) {
         let n = 0;
         for (const { kind, ...d } of sx.docs) if (KINDS.includes(kind) && !db[kind].some(x => x.id === d.id)) { db[kind].push(d); n++; }
         if (n) { if (!(await save())) throw new Error('لم يكتمل استرجاع العمليات المحفوظة'); toast(`✓ ${n} فاتورة/سند كانت محفوظة — جارٍ رفعها إلى المدير`); }
@@ -1642,6 +1747,7 @@ const Cloud = (() => {
     if (pending()) return false;
     const { url, key } = cfg();
     if (st.session) fetch(url + '/auth/v1/logout', { method: 'POST', headers: { apikey: key, Authorization: 'Bearer ' + st.session.access_token } }).catch(() => {});
+    if (st.company) st.dataCompany = st.company;
     Object.assign(st, { session: null, company: null, companyName: null, paidUntil: null, admin: false, owner: false, lastPull: null, lastSync: null, dirty: {}, posReq: null, coll: null, collSig: '' });
     saveSt(); pill();
     return true;
@@ -1680,7 +1786,7 @@ const Cloud = (() => {
 
   // عضو بشركة مش صاحبها (متل المندوب) = وضع البيّاع تلقائياً على موبايله
   if (typeof applySellerUI === 'function') setTimeout(() => { applySellerUI(); route(); }, 0); // كمان شاشة القفل بتحتاج Cloud جاهز
-  return { track, card, sync, pill, exportPending, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, info: () => ({ bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), reviewPending: !!(st.docConflict&&st.docConflict.company===st.company), recoveryPending: !!st.cloudAcceptance, busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', userId: st.session?.uid || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
+  return { track, card, sync, pill, exportPending, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, emergencyRestore, info: () => ({ dataCompany: st.dataCompany || null, restoreFence: !!(st.company && st.genCompany === st.company), bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), reviewPending: !!(st.docConflict&&st.docConflict.company===st.company), recoveryPending: !!st.cloudAcceptance, busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', userId: st.session?.uid || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
 })();
 window.Cloud = Cloud;
 if (/^#\/settings/.test(location.hash)) route();

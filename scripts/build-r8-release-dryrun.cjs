@@ -69,7 +69,7 @@ if (html.split(head).length !== 2 || html.split(boot).length !== 2) throw new Er
 html = html.replace(head,head+'\n<meta http-equiv="Content-Security-Policy" content="'+policy+'">\n<meta name="robots" content="noindex,nofollow">');
 html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">حزمة تحضير R8 — غير صالحة للنشر</div>');
 html = html.replace(boot,'<script>if(location.origin!=='+JSON.stringify(origin)+'||window.DAFTAR_CLOUD?.url!=='+JSON.stringify(api)+'){document.body.textContent="حزمة تحضير: التشغيل محظور خارج عنوان الاعتماد";}else Store.start(');
-html=html.replaceAll('?v=7.63','?v=7.63-r8-release-dryrun-r81');
+html=html.replaceAll('?v=7.64','?v=7.64-r8-release-dryrun-r83');
 
  // QA hosting redirects index.html to its canonical directory. Never precache that redirect.
 function qaOfflineWorker(source, cacheFrom, cacheTo, paths) {
@@ -80,7 +80,7 @@ function qaOfflineWorker(source, cacheFrom, cacheTo, paths) {
  const fallback = "return caches.open(CACHE).then(async c => { const r = await c.match(req, { ignoreSearch: true }); if (r && !r.redirected) return r; const path = new URL(req.url).pathname; if (req.mode === 'navigate' && "+JSON.stringify(paths)+".includes(path)) { const home = await c.match('./'); if (home && !home.redirected) return home; } });";
  return source.replace(cacheFrom,cacheTo).replace(oldFiles,"'./',").replace(oldFallback,fallback);
 }
-let sw=qaOfflineWorker(read('sw.js'),"const CACHE = 'daftar-v209';","const CACHE = 'daftar-r8-release-dryrun-r81';",['/','/index.html']);
+let sw=qaOfflineWorker(read('sw.js'),"const CACHE = 'daftar-v210';","const CACHE = 'daftar-r8-release-dryrun-r83';",['/','/index.html']);
 // Make quick print available from the main worker even before its own worker is installed.
 const printPrecache = ['print/','print/sw.js','print/manifest.json','print/icon.svg','print/icon-192.png','print/icon-512.png'];
 const mainPrecacheAnchor = "const FILES = ['./',";
@@ -113,5 +113,5 @@ for(const f of files.filter(x=>/\.(js|html|json|css)$/.test(x))){
   const content=fs.readFileSync(path.join(out,f),'utf8');
   assert.ok(!content.includes('uyyrbeyqbasxtctedgvd')&&!content.includes('alnoor-qa-uyyrbeyq'),'QA endpoint in release rehearsal '+f);
 }
-fs.writeFileSync(path.join(out,'release-build.json'),JSON.stringify({revision:'R8.1-REHEARSAL',source:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),previousTestedR8:tested,baseline,origin,api,deployable:false},null,2));
+fs.writeFileSync(path.join(out,'release-build.json'),JSON.stringify({revision:'R8.3-REHEARSAL',source:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),previousTestedR8:tested,baseline,origin,api,deployable:false},null,2));
 console.log('PASS: isolated non-deployable R8 release rehearsal, '+files.length+' assets; 7 origin/config guard checks passed');

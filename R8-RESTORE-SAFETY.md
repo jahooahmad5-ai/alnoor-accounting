@@ -22,3 +22,10 @@ The first R8.2 full browser run reported 210 pass / 2 fail. Both failed assertio
 
 ## Restore generation experiment (R-1 foundation)
 CI at 544168a: 214 browser tests passed, zero failed; database suite passed. New separate disposable PostgreSQL prototype introduces per-company generation, guarded record batch and a shared transaction lock, with legacy record DML/RPC denial. It simulates a generation boundary (not a restore) and tests stale/unknown generation, cross-company access, current generation and retry. This is intentionally in tests/sql, not a deployable migration; no hosted QA or production changes. Remaining: actual atomic restore with verified backup, idempotency and audit; all other writes (including rejected-edit queue and numbering) reviewed; client queue generation capture and durable quarantine/reconciliation; concurrency tests; authenticated server restore events and device tests. No relabelling of stale queues and no activation authorized.
+
+## R8.3 (branch fix/r8-3-server-fence-recovery, v7.64) — not applied to any hosted database
+- `db/r8_3_restore_fence.sql` (also the last section of `supabase.sql`): API writes to `records` need protocol 2 and the current restore generation; owner-only `emergency_restore` archives the previous rows and bumps the generation in one transaction.
+- Order: deploy the 7.64 frontend first, then apply the SQL. Once applied, older clients cannot upload until updated (their queue stays on the device).
+- Rollback of the fence: `drop trigger records_restore_fence on public.records;`
+- Client: stale-generation queues are quarantined on the device and never auto-uploaded.
+- Not verified: end to end against a hosted or PostgREST server, real phones, concurrent writes during a restore, the ALN-015 write gate. Companies, backups and other tables are not fenced. No server-side re-authentication beyond owner + typed company name.

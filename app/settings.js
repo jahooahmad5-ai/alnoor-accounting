@@ -104,10 +104,12 @@ V.settings = (id, q, view) => {
     const r = new FileReader();
     r.onload = async () => {
       try {
-        const d = backupFileLedger(JSON.parse(r.result));
+        const raw = JSON.parse(r.result);
+        const d = backupFileLedger(raw);
         if (!validBackup(d)) throw 0;
         if (!confirm('سيتم استبدال كل البيانات الحالية بالنسخة المختارة. متابعة؟')) return;
-        if (await replaceLedgerSafely(d)) { toast('تمت الاستعادة'); go('#/'); }
+        const source = raw?.format === 'alnoor-company-backup-v1' ? raw.company : null;
+        if (await restoreLedger(d, source)) { toast('تمت الاستعادة'); go('#/'); }
       } catch (err) { toast(err?.message === 'النسخة تخص شركة أخرى — لم يتم استبدال البيانات' ? err.message : 'الملف غير صالح', 1); }
     };
     r.readAsText(f);
