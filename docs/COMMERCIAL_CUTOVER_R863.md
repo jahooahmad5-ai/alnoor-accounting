@@ -29,3 +29,6 @@ PASS 1–4, including reload and closed-tab reopening after new offline sale. No
 
 ## Browser run 49156775619
 Packaging and PASS 1–3 repeated; the first offline reload passed. The second offline reload intermittently timed out with no request or JS error observed, before rollback executed. Prior PASS 4 (49156568372) is real but not yet reliably reproducible. Changed test navigation driver to real document-initiated location.reload with bounded new-document and full-boot checks, explicit offline/controller checks, exact durable ledger equality, and CDP lifecycle diagnostics. No retries or fallback masking a failure. No runtime change or commercial approval. The B rollback remains unexecuted pending CI.
+
+## Independent database rehearsal
+Added separate isolated PostgreSQL 16 CI workflow using exact 7.62 baseline, synthetic two-tenant ledger and real pg_dump/pg_restore. Tests core row and revision equality across migration, R8.3/R8.4 protection, legacy write rejection, new invoice retry, verified snapshot and post-upgrade dump recovery including protection tables, idempotent verified restore and stale generation refusal. Original baseline remains untouched. Not a production migration script, actual hosted production schema unknown; CI result pending.
