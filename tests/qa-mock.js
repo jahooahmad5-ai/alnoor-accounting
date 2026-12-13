@@ -27,10 +27,11 @@ const recordKey=r=>r.company_id+'/'+r.kind+'/'+r.id;
 // A deterministic in-memory approximation. RLS and real transaction semantics
 // remain the responsibility of the actual PostgreSQL regression suite.
 function versionedMock(initial=[]) {
-  const rows=new Map();let clock=Date.UTC(2026,0,1);
+  const rows=new Map();let clock=Date.now();
   const stamp=()=>new Date(++clock).toISOString();
   const copy=x=>JSON.parse(JSON.stringify(x));
   function put(r) {
+    if(r.updated_at && Number.isFinite(Date.parse(r.updated_at))) clock=Math.max(clock,Date.parse(r.updated_at));
     const s={...copy(r),updated_at:r.updated_at||stamp()};
     rows.set(recordKey(s),s);return s;
   }
