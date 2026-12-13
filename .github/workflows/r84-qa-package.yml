@@ -1,0 +1,44 @@
+name: R8.4 isolated QA package and focused restore tests
+on:
+  push:
+    branches:
+      - fix/r8-4-verified-restore
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/build-qa.cjs
+      - run: node scripts/check-r8-qa.cjs
+      - name: Package verified QA assets only (no deployment)
+        run: |
+          cd dist-qa
+          zip -qr ../alnoor-r84-qa.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alnoor-r84-qa-static
+          path: alnoor-r84-qa.zip
+          retention-days: 7
+          if-no-files-found: error
+  restore-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tests/aln007-session.js
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/run.js r84-verified-ui
