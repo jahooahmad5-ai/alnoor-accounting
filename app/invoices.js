@@ -14,7 +14,7 @@ V.invoices = (id, q, view) => {
   let tot = 0, totR = 0;
   const rows = list.map(i => {
     const n = invTotals(i).net, rs = invRest(i); tot += n * docRate(i); totR += rs;
-    return `<tr data-act="open" data-id="${esc(i.id)}" data-name="${esc([i.no, documentRef(i), ...documentNumberHistory(i), accName(i.party)].join(' '))}"><td class="n">${esc(i.no)}<small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
+    return `<tr data-act="open" data-id="${esc(i.id)}" data-name="${esc([i.no, documentDisplayNo(i), documentSeries(i), documentRef(i), ...documentNumberHistory(i), accName(i.party)].join(' '))}"><td class="n">${esc(i.stockOnly?'—':i.no)}<br><small>${esc(documentSeries(i))}</small><small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
       <td>${esc(accName(i.party) || '—')}${waBadge(i)}${i.rep && !isSeller() ? `<br><small class="badge rep">مندوب: ${esc(i.rep)}</small>` : ''}</td><td>${i.pay === 'cash' ? 'نقدي' : 'آجل'}</td><td class="n">${fmt(n)} <small class="muted">${esc(docSym(i))}</small></td>${restCell(rs)}</tr>`;
   }).join('');
   const pq = pf ? '&pay=' + pf : '';
@@ -39,7 +39,7 @@ function invoiceHtml(inv) {
     return `<tr><td>${i + 1}</td><td>${esc(lineName(l, it))}</td><td>${esc(it.unit || '')}</td><td>${fmt(l.qty)}</td><td>${fmt(l.price)}</td>${hasCp ? `<td>${cp ? fmt(cp) : ''}</td>` : ''}<td>${fmt(num(l.qty) * num(l.price))}</td></tr>`;
   }).join('');
   const cs = hasCp ? 6 : 5;
-  return `<h3 class="ptitle">${INV_TYPES[inv.type]} رقم ${esc(inv.no)}${repTagH(inv)}</h3>
+  return `<h3 class="ptitle">${INV_TYPES[inv.type]} رقم ${esc(documentDisplayNo(inv))}</h3>
     ${documentRef(inv) ? `<p class="muted">المرجع الثابت: <span dir="ltr">${esc(documentRef(inv))}</span>${documentNumberHistory(inv).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(inv).join("، "))}` : ""}</p>` : ""}
     <div class="pmeta"><span>التاريخ: ${esc(inv.date)}</span><span>${sideSale ? 'العميل' : 'المورد'}: ${esc(accName(inv.party) || 'نقدي')}</span><span>الدفع: ${inv.pay === 'cash' ? 'نقدي' : 'آجل'}</span><span>العملة: ${esc(docCurName(inv))}${inv.cur === 'fx' ? ` — سعر الصرف: ${fmt(inv.rate)}` : ''}</span></div>
     <table><thead><tr><th>#</th><th>المادة</th><th>الوحدة</th><th>الكمية</th><th>السعر</th>${hasCp ? '<th>سعر المستهلك</th>' : ''}<th>الإجمالي</th></tr></thead><tbody>${rows}</tbody>
@@ -117,7 +117,7 @@ V.invoice = (id, q, view) => {
   const postingEnabled = !isSeller() && db.settings.freezeNewCosts === '1';
   const returnLink = !isSeller() && ['saleReturn','purchaseReturn'].includes(inv.type) && (postingEnabled || !!orig?.returnOf);
   const originalSales = () => db.invoices.filter(d=>d.type===(inv.type==='purchaseReturn'?'purchase':'sale') && d.id!==inv.id).slice().sort((a,b)=>b.date.localeCompare(a.date)||num(b.created)-num(a.created));
-  const returnOptions = () => [['','— مرتجع غير مربوط (الطريقة السابقة) —'],...originalSales().map(d=>[d.id,'رقم '+d.no+' — '+d.date+' — '+(accName(d.party)||'نقدي')])];
+  const returnOptions = () => [['','— مرتجع غير مربوط (الطريقة السابقة) —'],...originalSales().map(d=>[d.id,'رقم '+documentDisplayNo(d)+' — '+d.date+' — '+(accName(d.party)||'نقدي')])];
   // مسودة الفاتورة الجديدة: بتنحفظ أول بأول حتى ما يضيع شي إذا انسكّر البرنامج أو عمل تحديث
   // الفاتورة الجديدة إلها مسودة، والفاتورة المحفوظة إلها مسودة تعديلات لحالها
   const DRAFT = orig ? 'daftar_draft_edit_' + orig.id : 'daftar_draft_' + inv.type;
@@ -191,11 +191,11 @@ V.invoice = (id, q, view) => {
   const mqPos = INV_MQ;
   const paySeg = `<div class="pay-seg" role="group" aria-label="طريقة الدفع"><button type="button" data-act="payset" data-id="cash">${ico('cash')} نقدي</button><button type="button" data-act="payset" data-id="credit">${ico('clock')} آجل</button></div>`;
   const isSaleNew = inv.type === 'sale' && !orig;
-  view.innerHTML = '<div class="pos-lay"><div class="pos-main">' + head(INV_TYPES[inv.type] + (orig ? ` رقم ${esc(orig.no)}${repTagH(orig)}` : ' جديدة' + (isSeller() ? ` — مندوب: ${esc(myRep())}` : '')),
+  view.innerHTML = '<div class="pos-lay"><div class="pos-main">' + head(INV_TYPES[inv.type] + (orig ? ` رقم ${esc(documentDisplayNo(orig))}` : ' جديدة' + (isSeller() ? ` — مندوب: ${esc(myRep())}` : '')),
     `${orig ? `<button class="btn wa" data-act="wa">واتساب</button><button class="btn" data-act="receipt">🧾 إيصال</button><button class="btn" data-act="print">🖨 طباعة</button><button class="btn red" data-act="del">حذف</button><a class="btn" href="#/invoices">رجوع</a>` : ''}`) + `
 
   ${orig && documentRef(orig) ? `<p class="muted" style="overflow-wrap:anywhere">المرجع الثابت: <span dir="ltr">${esc(documentRef(orig))}</span>${documentNumberHistory(orig).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(orig).join("، "))}` : ""}</p>` : ""}
-  ${orig && q.saved ? `<div class="saved-ok">✅ الفاتورة رقم ${esc(orig.no)} محفوظة — ${orig.lines.length} مادة، ${fmt(orig.lines.reduce((s, l) => s + num(l.qty), 0))} قطعة</div>` : ''}
+  ${orig && q.saved ? `<div class="saved-ok">✅ الفاتورة رقم ${esc(documentDisplayNo(orig))} محفوظة — ${orig.lines.length} مادة، ${fmt(orig.lines.reduce((s, l) => s + num(l.qty), 0))} قطعة</div>` : ''}
   ${negN ? `<div class="draft-note">🛒 أُضيفت ${negN} مادة كميتها بالسالب، كل منها بالكمية الناقصة وبسعر الشراء، وبتاريخ ${esc(inv.date)} (قبل أول عملية بيع لها) ليكون الربح صحيحاً. اختر المورد وطريقة الدفع ثم اضغط حفظ.</div>` : ''}
   <div class="inv-count-d">القطع: <b id="cntPcs">0</b></div>
   <div id="dirtyNote" class="dirty-note" hidden>⚠️ توجد تغييرات على هذه الفاتورة <b>لم تُحفظ بعد</b> — اضغط «💾 حفظ التعديلات» في الأسفل</div>
@@ -1018,7 +1018,7 @@ V.invoice = (id, q, view) => {
       if (pa && !isWalkin(pa.id)) before = orig && orig.party === pa.id ? Receipt.balances(orig).before : partyBal(pa);
       await Receipt.loadLogo();
       const c = Receipt.build(d, { paid: pay === 'credit' ? toBase(val('payment')) : null, before });
-      modal('👁 مراجعة الفاتورة' + (orig ? ' رقم ' + orig.no : ''), `<div class="rev-zoom">
+      modal('👁 مراجعة الفاتورة' + (orig ? ' رقم ' + documentDisplayNo(orig) : ''), `<div class="rev-zoom">
           <button type="button" class="btn" data-z="out" aria-label="تصغير">➖</button>
           <input type="range" min="50" max="400" step="10" value="100" aria-label="حجم الصورة">
           <button type="button" class="btn" data-z="in" aria-label="تكبير">➕</button>
