@@ -153,6 +153,49 @@ const Cloud = (() => {
     finally { if (tokenRefresh === job) tokenRefresh = null; }
   }
 
+  // Only release demonstrably independent new cash sales after a rolled-back batch.
+  // Never split an invoice/receipt, return, transfer, deletion or catalog update.
+  function independentConflictSales(rows, conflict, revision, ledger) {
+    if(!conflict || !financialKind(conflict.kind) || !conflict.id) return [];
+    if(rows.some(r=>!financialKind(r.kind)&&r.kind!=='seq')) return [];
+    if(rows.some(r=>financialKind(r.kind)&&r.deleted)) return [];
+    const conflictKey=conflict.kind+'/'+conflict.id;
+    return rows.filter(r=>{
+      const d=r.data;
+      if(r.kind!=='invoices'||r.kind+'/'+r.id===conflictKey||r.deleted||!d||d.type!=='sale'||d.pay!=='cash'||d.returnOf||d.costPosting||revision('invoices/'+r.id)!==null) return false;
+      if((ledger.vouchers||[]).some(v=>v.inv===r.id||v.fxSettlement?.invoiceId===r.id)) return false;
+      if((ledger.invoices||[]).some(i=>i.returnOf===r.id)) return false;
+      if(rows.some(x=>x.kind==='vouchers'&&x.data&&(x.data.inv===r.id||x.data.fxSettlement?.invoiceId===r.id))) return false;
+      if(rows.some(x=>x.kind==='invoices'&&x.data?.returnOf===r.id)) return false;
+      return true;
+    });
+  }
+  async function releaseIndependentSales(rows,sent,conflict) {
+    const company=st.company,user=st.session?.uid;
+    const eligible=independentConflictSales(rows,conflict,docRevision,db);
+    if(!eligible.length)return 0;
+    const records=eligible.map(({company_id,...r})=>({...r,expected_updated_at:null}));
+    const result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',
+      body:JSON.stringify({p_company:company,p_records:records})});
+    if(st.company!==company||st.session?.uid!==user)throw Error('تغيّرت جلسة المزامنة');
+    if(result?.status==='conflict')return 0;
+    if(result?.status!=='saved'||!Array.isArray(result.documents)||result.documents.length!==eligible.length)
+      throw Error('رد حفظ العمليات المستقلة غير صالح');
+    const versions={};
+    for(const r of result.documents){
+      const k=r.kind+'/'+r.id;
+      if(r.kind!=='invoices'||!eligible.some(x=>x.id===r.id)||versions[k]||!['saved','unchanged'].includes(r.status)||typeof r.updated_at!=='string'||!Number.isFinite(Date.parse(r.updated_at)))
+        throw Error('تأكيد العمليات المستقلة غير صالح');
+      versions[k]=r.updated_at;
+    }
+    const before={...versionScope()},dirty={...st.dirty};
+    commitVersions(versions);
+    const now=recs();
+    for(const k of Object.keys(versions))if(now[k]===sent[k])delete st.dirty[k];
+    if(!saveSt()){st.docVersions=before;st.dirty=dirty;throw Error('لم يُحفظ تأكيد العمليات المستقلة');}
+    return eligible.length;
+  }
+
   /* ---------- رفع وتنزيل ---------- */
   async function push() {
     versionScope();
@@ -198,7 +241,8 @@ const Cloud = (() => {
       if(result?.status==='conflict') {
         st.docConflict={company,kind:result.document?.kind,id:result.document?.id,at:Date.now()};
         if(!saveSt()) throw new Error('تعذّر حفظ تنبيه التعارض — العمليات الأصلية باقية');
-        toast('⚠️ تعارض تعديل مستند: بقي تعديلك محفوظاً على الجهاز ولم يُستبدل تعديل السحابة',1);
+        const released=await releaseIndependentSales(rows,sent,st.docConflict);
+        toast(released?'تم رفع '+released+' فاتورة نقدية مستقلة؛ بقي المستند المتعارض للمراجعة':'⚠️ تعارض تعديل مستند: بقي تعديلك محفوظاً على الجهاز ولم يُستبدل تعديل السحابة',1);
         throw new Error('تعارض مستند — صدّر العمليات المعلّقة قبل أي استبدال للبيانات');
       }
       if(result?.status!=='saved' || !Array.isArray(result.documents)) throw new Error('رد حفظ المستندات غير صالح');
