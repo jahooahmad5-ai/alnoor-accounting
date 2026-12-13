@@ -5,11 +5,13 @@ const path=require('node:path');
 async function verify(source, assert, log) {
   const part=source.slice(source.indexOf('  function setSession(j)'),source.indexOf('  /* ---------- رفع وتنزيل'));
   const logout=source.slice(source.indexOf('  function logout()'),source.indexOf('  // خروج آمن:'));
+  const verified=source.slice(source.indexOf('  const verifiedScope ='),source.indexOf('  function requireVerifiedOwner()'));
+  assert.ok(verified.includes('const verifiedRequest ='));
   assert.ok(part.includes('async function ensureToken') && logout.includes('function logout'));
-  const make=new Function(part+logout+`
+  const make=new Function(part+logout+verified+`
     let st={session:{access_token:'old',refresh_token:'refresh-old',expires_at:0,uid:'user-A'},company:'company-A',owner:true,dirty:{}};
     let requests=[],writes=0,waiting=0;
-    const cfg=()=>({url:'https://synthetic.invalid',key:'fake-key'}),saveSt=()=>{writes++;return true},pending=()=>waiting,pill=()=>{};
+    const cfg=()=>({url:'https://synthetic.invalid',key:'fake-key'}),saveSt=()=>{writes++;return true},pending=()=>waiting,pill=()=>{},linked=()=>!!st.session&&!!st.company,toast=()=>{};
     const fetch=url=>url.includes('/logout')?Promise.resolve({ok:true}):new Promise((resolve,reject)=>requests.push({resolve,reject}));
     return {ensureToken,logout,setSession,requests,state:()=>st,writes:()=>writes,setPending:n=>{waiting=n}};
   `);
@@ -31,6 +33,11 @@ async function verify(source, assert, log) {
     h.requests[0].resolve(reply);assert.equal((await result)[0].status,'rejected');assert.equal(h.state().session.uid,'user-B');assert.equal(h.state().session.access_token,'B');
   }
   log('PASS ALN-007 old successful or failed refresh cannot overwrite or clear a new account');
+  {
+    const h=make(); h.state().verifiedRestoreRequests={'company-A/user-A':{p_request_id:'qa'}};
+    assert.equal(h.logout(),false);assert.equal(h.state().session.uid,'user-A');
+    log('PASS R8.4 unresolved verified restore prevents logout');
+  }
   {
     const h=make(),p=h.ensureToken(),result=Promise.allSettled([p]);h.requests[0].reject(new Error('offline'));assert.equal((await result)[0].status,'rejected');assert.equal(h.state().session.access_token,'old');
     const q=h.ensureToken();assert.equal(h.requests.length,2);h.requests[1].resolve(success());await q;assert.equal(h.state().session.access_token,'new-user-A');
