@@ -120,4 +120,54 @@ jobs:
           diff -u /tmp/r8-before.txt /tmp/r8-rollback.txt
           if cmp -s /tmp/r8-before.txt /tmp/r8-postwrite.txt; then exit 1; fi
           echo 'PASS 6: legacy recovery baseline preserved; blind pre-upgrade restore would lose newer writes'
+          # Test the proposed legacy-write fence on the disposable recovered copy only.
+          # This is not a production migration or an activation in hosted QA.
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_recovery -f aln015-versioned-write-gate.sql
+          snapshot r8_recovery > /tmp/r8-fenced.txt
+          diff -u /tmp/r8-postwrite.txt /tmp/r8-fenced.txt
+          psql -X -v ON_ERROR_STOP=1 -q -d r8_recovery <<'SQL'
+          set role authenticated;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000a',false);
+          do $
+          declare c uuid:='11111111-1111-1111-1111-111111111111'; stamp timestamptz; d jsonb; result jsonb; blocked boolean;
+          begin
+            blocked:=false;
+            begin update records set data=data||'{"note":"old direct update"}' where company_id=c and kind='invoices' and id='sale1';
+            exception when insufficient_privilege then blocked:=true;end;
+            if not blocked then raise exception 'old direct update passed';end if;
+            blocked:=false;
+            begin insert into records(company_id,kind,id,data) values(c,'invoices','old_direct','{"id":"old_direct"}');
+            exception when insufficient_privilege then blocked:=true;end;
+            if not blocked then raise exception 'old direct insert passed';end if;
+            blocked:=false;
+            begin delete from records where company_id=c and kind='vouchers' and id='receipt1';
+            exception when insufficient_privilege then blocked:=true;end;
+            if not blocked then raise exception 'old direct delete passed';end if;
+            raise notice 'PASS 7: legacy direct insert, update and delete denied';
+            select updated_at,data into stamp,d from records where company_id=c and kind='invoices' and id='sale1';
+            result:=save_document_if_current(c,'invoices','sale1',d||'{"note":"fenced versioned save"}',false,stamp);
+            if result->>'status' is distinct from 'saved' then raise exception 'new versioned save denied';end if;
+            result:=save_document_if_current(c,'invoices','sale1',d||'{"note":"stale update"}',false,stamp);
+            if result->>'status' is distinct from 'conflict' then raise exception 'stale versioned update accepted';end if;
+            result:=save_document_if_current(c,'invoices','sale1',d||'{"note":"fenced versioned save"}',false,stamp);
+            if result->>'status' is distinct from 'unchanged' then raise exception 'retry failed';end if;
+            raise notice 'PASS 8: versioned save, stale conflict and retry work with fence';
+            select updated_at into stamp from records where company_id=c and kind='vouchers' and id='receipt1';
+            result:=save_document_if_current(c,'vouchers','receipt1',null,true,stamp);
+            if result->>'status' is distinct from 'saved' or not exists(select 1 from records where company_id=c and kind='vouchers' and id='receipt1' and deleted) then raise exception 'versioned soft deletion failed';end if;
+            raise notice 'PASS 9: authorized versioned soft deletion works';
+          end $;
+          select set_config('test.uid','00000000-0000-0000-0000-00000000000b',false);
+          do $
+          declare c uuid:='11111111-1111-1111-1111-111111111111'; r jsonb; blocked boolean:=false;
+          begin
+            r:=save_records_if_current(c,'[{"kind":"invoices","id":"rep_fence_sale","deleted":false,"expected_updated_at":null,"data":{"id":"rep_fence_sale","type":"sale","rep":"QA Rep","pay":"cash","cashAcc":"box","date":"2026-01-03","no":1,"lines":[{"item":"item","qty":1,"price":15}]}}]'::jsonb);
+            if r->>'status' is distinct from 'saved' then raise exception 'rep versioned mixed save failed';end if;
+            begin perform save_document_if_current('22222222-2222-2222-2222-222222222222','invoices','foreign_doc','{"id":"foreign_doc"}',false,null);
+            exception when insufficient_privilege then blocked:=true;end;
+            if not blocked then raise exception 'cross-company write allowed';end if;
+            raise notice 'PASS 10: representative versioned sale succeeds; cross-company write denied';
+          end $;
+          reset role;
+          SQL
           echo 'Rehearsal complete; no external database or deployment accessed.'
