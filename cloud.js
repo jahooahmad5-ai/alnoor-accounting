@@ -462,6 +462,43 @@ const Cloud = (() => {
     return o;
   }
   let rejected = 0;
+  // Notify only the signed-in representative about their own formerly visible
+  // documents. Persist before removing them; never archive hidden financial data.
+  function removalNotice() {
+    const n=st.repRemovalNotice;
+    return linked() && !st.owner && !st.coll && n?.company===st.company &&
+      n.user===st.session?.uid && Array.isArray(n.keys) && n.keys.length ? n : null;
+  }
+  function noteRemovedDocuments(records) {
+    if(!linked() || st.owner || st.coll || !st.session?.uid) return;
+    const rep=localStorage.getItem('daftar_rep_name');
+    if(!rep) return;
+    const keys=records.filter(({kind,d})=>financialKind(kind)&&d&&!d.stockOnly&&
+      d.rep===rep&&!st.dirty[kind+'/'+d.id]).map(({kind,d})=>kind+'/'+d.id);
+    if(!keys.length) return;
+    const previous=st.repRemovalNotice, old=removalNotice();
+    st.repRemovalNotice={company:st.company,user:st.session.uid,keys:[...new Set([...(old?.keys||[]),...keys])]};
+    if(!saveSt()) {st.repRemovalNotice=previous;throw Error('تعذّر حفظ تنبيه تغيّر المستندات — لم يُعتمد التنزيل');}
+  }
+  function repRemovalBar() {
+    let bar=document.getElementById('repRemovalBar');
+    const n=removalNotice();
+    if(!n){bar?.remove();return;}
+    if(!bar){
+      bar=document.createElement('div');bar.id='repRemovalBar';bar.setAttribute('role','alert');
+      bar.style.cssText='padding:12px;border:2px solid #b45309;background:#fff7ed;color:#78350f;position:sticky;top:0;z-index:1000';
+      const msg=document.createElement('p');msg.dataset.msg='1';
+      const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='اطلعت على التنبيه';
+      b.onclick=()=>{
+        const active=removalNotice();if(!active)return;
+        st.repRemovalNotice=null;
+        if(!saveSt()){st.repRemovalNotice=active;toast('تعذّر حفظ تأكيد التنبيه',1);return;}
+        repRemovalBar();
+      };
+      bar.append(msg,b);document.body.prepend(bar);
+    }
+    bar.querySelector('[data-msg]').textContent='⚠️ لم يعد '+n.keys.length+' من مستنداتك السابقة متاحاً بعد المزامنة. قد يكون بسبب حذف أو استعادة أو تغيير صلاحيات. راجع المدير قبل إعادة إدخالها.';
+  }
   function apply(r) {
     const k = r.kind + '/' + r.id;
     if (r.kind === 'seq') {
@@ -481,7 +518,7 @@ const Cloud = (() => {
     }
     if (!KINDS.includes(r.kind)) return false;
     const arr = db[r.kind], i = arr.findIndex(x => x.id === r.id);
-    if (r.deleted || !r.data) { if (i < 0) return false; arr.splice(i, 1); return true; }
+    if (r.deleted || !r.data) { if (i < 0) return false; noteRemovedDocuments([{kind:r.kind,d:arr[i]}]); arr.splice(i, 1); return true; }
     if (i >= 0) {
       if (same(arr[i], r.data)) return false;
       // منعدّل نفس الكائن بمكانه (مش منبدّله بكائن جديد) — هيك أي شاشة مفتوحة عليه (فاتورة، سند…) بتضل مربوطة فيه وما بيضيع حفظها
@@ -537,6 +574,12 @@ const Cloud = (() => {
       const i=staged[k].findIndex(x=>x.id===d.id);
       if(i<0) staged[k].push(d); else staged[k][i]=d;
     }
+    // A verified complete projection may omit deleted or newly restricted documents.
+    // Dirty documents were retained above, so never notify as if they were removed.
+    noteRemovedDocuments(['invoices','vouchers'].flatMap(kind=> {
+      const visible=new Set(staged[kind].filter(d=>!d.stockOnly).map(d=>d.id));
+      return db[kind].filter(d=>!visible.has(d.id)).map(d=>({kind,d}));
+    }));
     // Persist the scope marker FIRST; a crash between writes must not let an owner
     // session upload a redacted snapshot as a complete company database.
     st.privateSales=company; st.privateRev=null;
@@ -595,7 +638,7 @@ const Cloud = (() => {
     if (all) {
       for (const k of KINDS) {
         const arr = db[k] || [], keep = arr.filter(x => all.has(k + '/' + x.id) || st.dirty[k + '/' + x.id]);
-        if (keep.length !== arr.length) { db[k] = keep; changed = true; }
+        if (keep.length !== arr.length) { const ids=new Set(keep.map(x=>x.id));noteRemovedDocuments(arr.filter(d=>!ids.has(d.id)).map(d=>({kind:k,d})));db[k] = keep; changed = true; }
       }
       st.collFullAt = Date.now();
     }
@@ -1208,6 +1251,7 @@ const Cloud = (() => {
   function pill() {
     staleBar();
     conflictBar();
+    repRemovalBar();
     const p = $('#syncPill'); if (!p) { homeBtn(); return; }
     if (!linked()) { p.hidden = true; homeBtn(); return; }
     p.hidden = false;

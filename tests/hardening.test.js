@@ -71,10 +71,11 @@ module.exports = [
         d('invoices','maskedbuy',{type:'purchase',no:0,date:'2026-03-01',created:1,party:'',cashAcc:'',pay:'cash',cur:'base',stockOnly:true,lines:[{item:'privitem',qty:10,price:0}]}),
         d('invoices','ownsale',{type:'sale',no:1,date:'2026-03-02',created:2,rep:'محمد',party:'pcust',pay:'credit',cur:'base',lines:[{item:'privitem',qty:2,price:100}]}),
       ];
+      let revision='rev1';
       await p.unroute(/supabase\.co/);
       await p.route(/supabase\.co/,r=>{
         const url=r.request().url();
-        if(url.includes('/rpc/sales_privacy_mode'))return r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({enabled:true,name:'محمد',revision:'rev1'})});
+        if(url.includes('/rpc/sales_privacy_mode'))return r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({enabled:true,name:'محمد',revision})});
         if(url.includes('/rpc/sales_private_page'))return r.fulfill({status:200,contentType:'application/json',body:JSON.stringify(rows)});
         return p.cloud.handler(r);
       });
@@ -87,6 +88,18 @@ module.exports = [
           maskedPrice:db.invoices.find(x=>x.stockOnly).lines[0].price,journal:db.entries.length,scope:disk.__salesProjection,backupAllowed:validBackup(disk)};
       });
       assert.deepStrictEqual(result,{qty:28,buyCost:null,ownPrice:100,maskedPrice:0,journal:0,scope:'c1',backupAllowed:false});
+      assert.equal(await p.locator('#repRemovalBar').count(),0);
+      // A synchronized own sale disappears, as after a manager restore.
+      rows.splice(rows.findIndex(r=>r.id==='ownsale'),1); revision='rev2';
+      await p.evaluate(()=>Cloud.sync(true));
+      await p.waitForFunction(()=>!Cloud.info().busy&&!db.invoices.some(d=>d.id==='ownsale')&&!!document.getElementById('repRemovalBar'));
+      assert.match(await p.locator('#repRemovalBar').innerText(),/راجع المدير/);
+      assert.deepEqual(await p.evaluate(()=>JSON.parse(localStorage.getItem('daftar-cloud-v1')).repRemovalNotice),{company:'c1',user:'u-rep',keys:['invoices/ownsale']});
+      await p.reload();
+      await p.waitForFunction(()=>!!document.getElementById('repRemovalBar')&&window.Cloud&&!Cloud.info().busy);
+      await p.locator('#repRemovalBar button').click();
+      assert.equal(await p.locator('#repRemovalBar').count(),0);
+      assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('daftar-cloud-v1')).repRemovalNotice),null);
       assert.deepStrictEqual(p.errors,[]);
       await p.context().close();
     },
