@@ -129,15 +129,16 @@ const Store = (() => {
   }
   // تحميل باقي ملفات البرنامج بعد ما تجهز البيانات: بتنزل كلها سوا (أسرع)، بس بتشتغل بالترتيب (async = false)
   function start(files, done, release) {
-    init(release).then(() => {
-      let left = files.length;
-      const one = () => { if (--left === 0 && done) done(); };
-      if (!left) { if (done) done(); return; }
-      files.forEach(f => {
-        const sc = document.createElement('script'); sc.src = f; sc.async = false;
-        sc.onload = one; sc.onerror = one;
-        document.body.appendChild(sc);
-      });
+    init(release).then(async () => {
+      for (const f of files) {
+        await new Promise((resolve,reject)=>{
+          const sc=document.createElement('script');sc.src=typeof f==='string'?f:f.src;sc.async=false;
+          if(typeof f==='object'&&f.integrity){sc.integrity=f.integrity;sc.crossOrigin='anonymous';}
+          sc.onload=resolve;sc.onerror=()=>reject(Error('Release script unavailable'));
+          document.body.appendChild(sc);
+        });
+      }
+      if(done)done();
     }).catch(() => {
       const app = document.querySelector('.app');
       if (app) app.style.display = 'none';

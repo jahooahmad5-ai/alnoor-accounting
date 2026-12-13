@@ -10,7 +10,7 @@ const extBackup = () => { try { return +localStorage.getItem(BK_KEY) || 0; } cat
 const EXT_EVERY = 7 * 864e5; // التذكير بنسخة برا السحابة: كل أسبوع
 const lastBackup = () => { let t = 0; try { t = +localStorage.getItem(BK_KEY) || 0; } catch (e) { /* */ } return Math.max(t, (window.Cloud && Cloud.info().owner && Cloud.info().bakAt) || 0); };
 const loadXlsx = () => window.XLSX ? Promise.resolve() : new Promise((ok, bad) => {
-  const sc = document.createElement('script'); sc.src = 'lib/xlsx.full.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('ما قدر يحمّل مكتبة Excel')); document.head.appendChild(sc);
+  const sc = document.createElement('script'); const asset=window.__alnoorAssets?.xlsx; sc.src=asset?.src||'lib/xlsx.full.min.js'; if(asset?.integrity){sc.integrity=asset.integrity;sc.crossOrigin='anonymous';} sc.onload = ok; sc.onerror = () => bad(new Error('ما قدر يحمّل مكتبة Excel')); document.head.appendChild(sc);
 });
 // كروم عالموبايل بيرفض يشارك ملفات .json و .xlsx («Permission denied») — فمنشارك أنواع مسموحة:
 // النسخة الكاملة كـ .txt (منها بترجّع كل شي) + جداول CSV بتنفتح بالإكسل وGoogle Sheets
