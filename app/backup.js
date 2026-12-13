@@ -70,9 +70,41 @@ async function snapshotPre() {
     return false;
   }
   try {
-    await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
+    const raw=JSON.stringify({at:Date.now(),db});
+    await Store.put('bak:pre',raw);
+    if(await Store.get('bak:pre')!==raw)throw Error('لم يتم تأكيد نسخة الإنقاذ');
     return true;
   } catch (e) { toast('تعذّر حفظ نسخة الإنقاذ — لم تُستبدل البيانات', 1); return false; }
+}
+// Never replace the ledger while unsent operations, a conflict or a recovery
+// decision exists. Check twice, around the asynchronous rescue snapshot.
+function backupReplacementAllowed() {
+  if(window.__tabInactive)return false;
+  const ci=window.Cloud?Cloud.info():null;
+  if(ci&&(ci.pending||ci.busy||ci.reviewPending||ci.recoveryPending)){
+    toast('توجد عمليات معلّقة أو مراجعة غير مكتملة — أكمل المزامنة والمراجعة قبل الاستعادة أو المسح',1);
+    return false;
+  }
+  if(ci?.company&&(!ci.linked||!ci.owner||!navigator.onLine)){
+    toast('استعادة بيانات شركة مرتبطة تتطلب اتصال المدير بالسحابة',1);
+    return false;
+  }
+  return true;
+}
+async function replaceLedgerSafely(d) {
+  if(!canSaveDocument()||!backupReplacementAllowed())return false;
+  const before=JSON.stringify(db), company=window.Cloud?Cloud.info().company:null;
+  window.__savingDocument=true;
+  try {
+    if(!(await snapshotPre()))return false;
+    if(!backupReplacementAllowed()||JSON.stringify(db)!==before||(window.Cloud?Cloud.info().company:null)!==company){
+      toast('تغيّرت البيانات أو الشركة أثناء تجهيز الاستعادة — لم يتم الاستبدال',1);return false;
+    }
+  }finally{window.__savingDocument=false;}
+  if(!canSaveDocument()||!backupReplacementAllowed())return false;
+  const sd=seed();
+  db={...sd,...d,settings:{...sd.settings,...d.settings}};
+  return await saveConfirmed();
 }
 function validBackup(d) {
   // A full restore is destructive. Never fill missing collections with empty seed data.
@@ -143,12 +175,10 @@ async function autoBackupCard(el) {
     b.disabled = true;
     try {
       if (!canSaveDocument()) { b.disabled = false; return; }
-      const d = JSON.parse(it.raw).db, sd = seed();
+      const d = JSON.parse(it.raw).db;
       if (!validBackup(d)) throw new Error('النسخة تالفة');
       // Keep the current database, even when returning to the last restore point.
-      if (!(await snapshotPre())) { b.disabled = false; return; }
-      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
-      if (!(await saveConfirmed())) { b.disabled = false; return; }
+      if (!(await replaceLedgerSafely(d))) { b.disabled = false; return; }
       toast('✓ رجعت البيانات ل' + label); go('#/');
     } catch (err) { toast('تعذّر الاسترجاع: ' + (err && err.message || err), 1); b.disabled = false; }
   };
@@ -195,9 +225,7 @@ async function cloudBackupCard(el) {
     }
     if (!validBackup(d)) return toast('النسخة تالفة', 1);
     if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها من «قبل آخر استرجاع»)\n\nمتابعة؟`)) return;
-    if (!canSaveDocument() || !(await snapshotPre())) return;
-    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
-    if (!(await saveConfirmed())) return;
+    if (!(await replaceLedgerSafely(d))) return;
     toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };
 }
