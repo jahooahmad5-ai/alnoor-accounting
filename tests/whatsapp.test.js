@@ -291,13 +291,13 @@ module.exports = [
       assert.strictEqual(sh[0].name, 'invoice-4.png'); assert.strictEqual(sh[0].type, 'image/png');
       assert.strictEqual(sh[0].w, 1152, 'العرض لازم يكون ضعف عرض الإيصال (دقة عالية)');
       assert.ok(sh[0].h > 1000 && sh[0].size > 20000, 'الصورة لازم تكون كاملة: ' + JSON.stringify(sh[0]));
-      assert.match(sh[0].text, /فاتورة مبيع رقم 4 — 2,000/);
+      assert.match(sh[0].text, /فاتورة مبيع رقم 4 — الإدارة — 2,000/);
       assert.strictEqual(await p.evaluate(() => (window.__opened || []).length), 0, 'بوضع الصورة ما بينفتح رابط نص');
       // السند
       await p.go('#/vouchers'); await p.click('tr[data-id="vr1"]'); await p.waitForTimeout(150); await p.click('[data-act=share]'); await p.click('#vWa');
       await p.waitForFunction(() => (window.__shared || []).length === 2, null, { timeout: 10000 });
       sh = await p.evaluate(() => window.__shared);
-      assert.strictEqual(sh[1].name, 'receipt-9.png'); assert.strictEqual(sh[1].w, 1152); assert.match(sh[1].text, /سند قبض رقم 9 — 1,500/);
+      assert.strictEqual(sh[1].name, 'receipt-9.png'); assert.strictEqual(sh[1].w, 1152); assert.match(sh[1].text, /سند قبض رقم 9 — الإدارة — 1,500/);
       assert.deepStrictEqual(p.errors, []);
     },
   },
