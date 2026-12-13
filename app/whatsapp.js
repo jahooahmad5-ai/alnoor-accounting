@@ -134,7 +134,7 @@ function waAskDlg(a) {
 const waHead = () => `*${db.settings.company}*`;
 function waVoucherText(v) {
   const isR = v.type === 'receipt', a = acc(v.acc), base = num(v.amount) * docRate(v);
-  let s = `${waHead()}\n${isR ? 'سند قبض' : 'سند دفع'} رقم ${v.no}${repTag(v)}\nالتاريخ: ${v.date}\n`;
+  let s = `${waHead()}\n${isR ? 'سند قبض' : 'سند دفع'} رقم ${documentDisplayNo(v)}\nالتاريخ: ${v.date}\n`;
   if (documentRef(v)) s += `المرجع الثابت: ${documentRef(v)}\n`;
   if (a) s += `${isR ? 'استلمنا من السيد' : 'دفعنا للسيد'}: ${a.name}\n`;
   s += `————————\n*المبلغ: ${fmt(v.amount)} ${docSym(v)}*\n`;
@@ -165,7 +165,7 @@ function waInvoiceText(inv) {
   const t = invTotals(inv), sym = docSym(inv);
   const lines = inv.lines.map(l => { const it = db.items.find(x => x.id === l.item) || {}; return `• ${lineName(l, it)}: ${fmt(l.qty)} × ${fmt(l.price)} = ${fmt(num(l.qty) * num(l.price))}`; }).join('\n');
   const a = acc(inv.party);
-  let s = `${waHead()}\n${INV_TYPES[inv.type]} رقم ${inv.no}${repTag(inv)}\nالتاريخ: ${inv.date}\n${a ? 'السيد: ' + a.name + '\n' : ''}————————\n${lines}\n————————\n`;
+  let s = `${waHead()}\n${INV_TYPES[inv.type]} رقم ${documentDisplayNo(inv)}\nالتاريخ: ${inv.date}\n${a ? 'السيد: ' + a.name + '\n' : ''}————————\n${lines}\n————————\n`;
   if (documentRef(inv)) s += `المرجع الثابت: ${documentRef(inv)}\n`;
   if (t.disc || t.add) s += `الإجمالي: ${fmt(t.gross)}\n${t.disc ? `الحسم: ${fmt(t.disc)}${oldOn() ? ` (بالقديم ${oldAmt(t.disc * docRate(inv))})` : ''}\n` : ''}${t.add ? `إضافة: ${fmt(t.add)}${oldOn() ? ` (بالقديم ${oldAmt(t.add * docRate(inv))})` : ''}${inv.addNote ? ' (' + inv.addNote + ')' : ''}\n` : ''}`;
   s += `*الصافي: ${fmt(t.net)} ${sym}*\n`;
