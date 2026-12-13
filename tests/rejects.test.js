@@ -9,15 +9,16 @@ const rej = (id, data, extra = {}) => ({ id, kind: 'invoices', rec_id: 'inv1', d
 
 module.exports = [
   {
-    name: 'موبايل المندوب: تعديل انرفض بالسيرفر بيرجع للنسخة الأصلية وبينبعت للمدير (مع اسم المندوب)',
+    name: 'موبايل المندوب: التعديل المرفوض يُرسل للمدير ويبقى محفوظاً محلياً',
     fn: async base => {
       const p = await page(base, { cloud: REP, ls: { daftar_rep_name: 'محمد' }, cloudOpts: { denyIds: ['inv1'] } });
       await p.evaluate(i => { db.invoices.push(i); save(); }, inv([{ item: 'it1', qty: 5, price: 1000 }]));
-      await p.evaluate(() => Cloud.sync()); await p.waitForTimeout(500);
+      await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(500);
       assert.strictEqual(p.cloud.rejSent.length, 1, 'التعديل المرفوض لازم يوصل لجدول المدير');
       const r = p.cloud.rejSent[0];
       assert.deepStrictEqual([r.company_id, r.kind, r.rec_id, r.rep, r.data.lines[0].qty], ['c1', 'invoices', 'inv1', 'محمد', 5]);
-      assert.match(await p.text('#toast'), /أُرسل تعديلك إلى المدير/);
+      assert.match(await p.text('#toast'), /تعديل مرفوض للمراجعة/);
+      assert.ok(await p.evaluate(()=>db.invoices.some(i=>i.id==='inv1')&&!!JSON.parse(localStorage.getItem('daftar-cloud-v1')).dirty['invoices/inv1']),'must preserve the denied local document');
       assert.strictEqual(await p.evaluate(() => (JSON.parse(localStorage.getItem('daftar-cloud-v1')).rejQ || []).length), 0, 'بعد ما انبعت ما لازم يضل بالدور');
       assert.deepStrictEqual(p.errors, []);
     },
@@ -30,6 +31,7 @@ module.exports = [
       await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(500);
       const q = await p.evaluate(() => JSON.parse(localStorage.getItem('daftar-cloud-v1')).rejQ || []);
       assert.strictEqual(q.length, 1, 'لازم يضل بالدور');
+      assert.ok(await p.evaluate(()=>db.invoices.some(i=>i.id==='inv1')&&!!JSON.parse(localStorage.getItem('daftar-cloud-v1')).dirty['invoices/inv1']));
       assert.deepStrictEqual(p.errors, []);
     },
   },
