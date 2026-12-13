@@ -1565,6 +1565,7 @@ const Cloud = (() => {
   }
   // من شاشة نقطة البيع: المدير بيدخل بإيميله ← بيرجع الموبايل دفتر كامل (ما منلمس الجلسة إلا إذا الحساب صاحب شركة)
   async function ownerSwitch(email, password) {
+    if (verifiedRequest()) throw new Error('أكمل طلب الاستعادة المعلق قبل تبديل الحساب');
     const j = await http('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify({ email, password }) }, false);
     const uid = j.user && j.user.id; if (!uid) throw new Error('تعذّر تسجيل الدخول');
     const { url, key } = cfg();
@@ -1809,6 +1810,7 @@ const Cloud = (() => {
 
   // تسجيل الخروج بيمسح قائمة التعديلات يلي لسا ما ارتفعت: فما منسمح فيه إلا وهي فاضية
   function logout() {
+    if (verifiedRequest()) { toast('أكمل طلب الاستعادة المعلق قبل تسجيل الخروج',1); return false; }
     if (pending()) return false;
     const { url, key } = cfg();
     if (st.session) fetch(url + '/auth/v1/logout', { method: 'POST', headers: { apikey: key, Authorization: 'Bearer ' + st.session.access_token } }).catch(() => {});
