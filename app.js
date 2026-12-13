@@ -673,6 +673,18 @@ function periodLedgerSnapshot(through) {
 }
 // Compare a previously downloaded review archive with a fresh calculation.
  // Not an authentication mechanism, restore operation or formal period close.
+// Read-only preliminary audit. Never authorizes a financial close.
+function periodCloseReadiness(through, cloudInfo, online) {
+  const snapshot=periodLedgerSnapshot(through), blockers=[];
+  if(!cloudInfo?.owner||!cloudInfo?.linked||!online)blockers.push('يلزم اتصال مدير الشركة بالسحابة');
+  if(cloudInfo?.pending||cloudInfo?.busy||cloudInfo?.reviewPending||cloudInfo?.recoveryPending)blockers.push('عمليات محلية أو مراجعات لم تكتمل');
+  if(snapshot.issues.length)blockers.push('مشكلات تدقيق: '+snapshot.issues.length);
+  if(snapshot.estimated.length)blockers.push('حركات بتكلفة تقديرية: '+snapshot.estimated.length);
+  return {through,localChecksPassed:blockers.length===0,canClose:false,blockers,
+    affected:[...new Set(snapshot.estimated.map(m=>m.ref).filter(Boolean))].sort(),
+    estimated:snapshot.estimated,issues:snapshot.issues,inventoryReview:snapshot.inventoryReview,
+    counts:snapshot.counts,notice:'تدقيق أولي فقط؛ الإقفال النهائي غير مفعّل حتى حماية كل المدخلات التاريخية والتأكد من الأجهزة الأخرى.'};
+}
 function comparePeriodArchive(previous) {
   const arrays=['accounts','entries','moves','balance','estimated','issues'];
   if(!previous || previous.format!=='alnoor-period-ledger-v1' ||
