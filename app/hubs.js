@@ -6,7 +6,7 @@
 const hub = (href, icon, title, sub, cls = '') => `<a class="hub ${cls}" href="${href}"><i>${ico(icon)}</i><div><b>${title}</b><small>${sub}</small></div></a>`;
 const hubHead = (title, sub, acts = '') => `<div class="ph hub-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="acts">${acts}</div></div>`;
 const lastInv = (f, n = 8) => db.invoices.filter(f).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0)).slice(0, n);
-const hubInv = (list, empty) => list.length ? table(['الرقم', 'النوع', 'التاريخ', 'الطرف', 'الدفع', 'الصافي'], list.map(i => `<tr data-act="open" data-id="${esc(i.id)}"><td class="n">${esc(i.no)}<small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
+const hubInv = (list, empty) => list.length ? table(['الرقم', 'النوع', 'التاريخ', 'الطرف', 'الدفع', 'الصافي'], list.map(i => `<tr data-act="open" data-id="${esc(i.id)}"><td class="n">${esc(i.stockOnly?'—':i.no)}<br><small>${esc(documentSeries(i))}</small><small class="m-date">${esc(i.date.slice(5))}</small></td><td><span class="badge ${typeCls(i.type)}">${INV_TYPES[i.type] || ''}</span></td><td class="n">${esc(i.date)}</td>
   <td>${esc(accName(i.party) || (i.pay === 'cash' ? 'نقدي' : '—'))}${i.rep ? `<br><small class="badge rep">مندوب: ${esc(i.rep)}</small>` : ''}</td><td><span class="badge ${i.pay === 'cash' ? 'cash' : 'credit'}">${i.pay === 'cash' ? 'نقدي' : 'آجل'}</span></td><td class="n">${fmt(invTotals(i).net)} <small class="muted">${esc(docSym(i))}</small></td></tr>`).join(''), '', 'inv-mini hub-inv') : `<p class="muted hub-empty">${empty}</p>`;
 const hubMoney = v => `<span dir="ltr">${fmt0(v)}</span> <small>${esc(cur())}</small>`;
 // مجاميع فواتير نوع معيّن من تاريخ (بالعملة الأساسية)
@@ -148,7 +148,7 @@ V.cash = (id, q, view) => {
     <div class="card"><div class="card-h"><h3>${ico('cash')} الصناديق والبنوك</h3></div>
       ${table(['الحساب', 'الرصيد', ''], boxes.map(x => `<tr><td>${esc(x.a.name)}</td><td class="n ${x.b < 0 ? 'neg' : ''}"><span dir="ltr">${fmt(x.b)}</span> <small class="muted">${esc(cur())}</small></td><td class="ac"><a class="mini" href="#/report/statement?acc=${encodeURIComponent(x.a.id)}">كشف</a></td></tr>`).join(''))}</div>
     <div class="card"><div class="card-h"><h3>${ico('clock')} آخر السندات</h3><a class="mini" href="#/vouchers">الكل ←</a></div>
-      ${table(['الرقم', 'النوع', 'التاريخ', 'الحساب', 'المبلغ'], lastV.map(v => `<tr data-act="vopen" data-id="${esc(v.id)}"><td class="n">${esc(v.no)}</td><td><span class="badge ${v.type === 'receipt' ? 'sale' : 'purchase'}">${v.type === 'receipt' ? 'قبض' : 'دفع'}</span></td><td class="n">${esc(v.date)}</td><td>${esc(accName(v.acc))}</td><td class="n">${fmt(v.amount)} <small class="muted">${esc(docSym(v))}</small></td></tr>`).join(''), '', 'inv-mini')}</div>
+      ${table(['الرقم', 'النوع', 'التاريخ', 'الحساب', 'المبلغ'], lastV.map(v => `<tr data-act="vopen" data-id="${esc(v.id)}"><td class="n">${esc(v.no)}<br><small>${esc(documentSeries(v))}</small></td><td><span class="badge ${v.type === 'receipt' ? 'sale' : 'purchase'}">${v.type === 'receipt' ? 'قبض' : 'دفع'}</span></td><td class="n">${esc(v.date)}</td><td>${esc(accName(v.acc))}</td><td class="n">${fmt(v.amount)} <small class="muted">${esc(docSym(v))}</small></td></tr>`).join(''), '', 'inv-mini')}</div>
   </div>`;
   onAct(view, { vopen: id => go('#/voucher/' + id) });
 };
