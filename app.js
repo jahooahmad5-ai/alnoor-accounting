@@ -20,6 +20,10 @@ const uid = () => {
 };
 // The immutable record ID is the printable reference; the sequential number remains a separate field.
 const documentRef = d => d && typeof d.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(d.id) ? d.id : '';
+// ALN-016: a sequential number belongs to its existing type/representative series.
+// Display only; never change persisted no, rep, id, seq or historical aliases.
+const documentSeries = d => d?.stockOnly ? 'محجوب' : d?.rep ? 'مندوب: '+String(d.rep) : 'الإدارة';
+const documentDisplayNo = d => d?.stockOnly ? '—' : d?.no == null || d.no === '' ? '—' : String(d.no)+' — '+documentSeries(d);
 const documentNumberHistory = d => Array.isArray(d?.previousNos) ? d.previousNos.filter(n => Number.isSafeInteger(n) && n > 0) : [];
 const AR_DIG = '٠١٢٣٤٥٦٧٨٩';
 const num = v => {
