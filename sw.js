@@ -11,26 +11,39 @@ async function verifiedResponse(url,expected){
    throw Error('Release asset mismatch: '+url);
  return r;
 }
-async function installRelease(m){
- if(!m||!/^[a-f0-9]{64}$/.test(m.id)||!m.assets['/'])throw Error('Missing release manifest');
- const name=cacheName(m.id);
- if((await caches.keys()).includes(name)){
-   const c=await caches.open(name);
-   if(await c.match(absolute(COMPLETE))){
-     for(const [p,h] of Object.entries(m.assets)){
-       const r=await c.match(absolute(p));
-       if(!r||hex(await crypto.subtle.digest('SHA-256',await r.arrayBuffer()))!==h)
-         throw Error('Cached release incomplete: '+p);
-     }
-     return;
-   }
- }
- const c=await caches.open(name);
- try{
-   for(const [p,h] of Object.entries(m.assets))await c.put(absolute(p),await verifiedResponse(p,h));
-   await c.put(absolute(COMPLETE),new Response(m.id));
- }catch(e){await caches.delete(name);throw e;}
+// Repair only files whose expected hashes are known from this worker's
+// embedded manifest. A newer release cannot guess hashes for an older one.
+const repairs=new Map();
+async function matches(r,expected){
+ if(!r||!r.ok||r.redirected)return false;
+ try{return hex(await crypto.subtle.digest('SHA-256',await r.clone().arrayBuffer()))===expected;}
+ catch(e){return false;}
 }
+function ensureRelease(m){
+ if(!m||!/^[a-f0-9]{64}$/.test(m.id)||!m.assets['/'])return Promise.reject(Error('Missing release manifest'));
+ const name=cacheName(m.id);
+ if(repairs.has(name))return repairs.get(name);
+ const task=(async()=>{
+   const existed=(await caches.keys()).includes(name);
+   const c=await caches.open(name);
+   try{
+     for(const [p,h] of Object.entries(m.assets)){
+       if(await matches(await c.match(absolute(p)),h))continue;
+       await c.put(absolute(p),await verifiedResponse(p,h));
+     }
+     await c.put(absolute(COMPLETE),new Response(m.id));
+   }catch(e){
+     // A failed fresh install must not leave a partial release. During a
+     // repair, preserve all previously cached usable files and never delete
+     // the last available release or any accounting data.
+     if(!existed)await caches.delete(name);
+     throw e;
+   }
+ })();
+ repairs.set(name,task);
+ return task.finally(()=>{if(repairs.get(name)===task)repairs.delete(name);});
+}
+async function installRelease(m){return ensureRelease(m);}
 self.addEventListener('install',e=>e.waitUntil(installRelease(RELEASE_MANIFEST).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 // Retain verified old release caches for open pages and rollback. Never clear IndexedDB.
@@ -52,6 +65,28 @@ async function releaseFetch(req,m){
    if(/\.(?:js|css|mjs)$/i.test(u.pathname))return unavailable();
    return fetch(req);
  }
+ const current=m&&name===cacheName(m.id);
+ if(current){
+   // Do not fetch arbitrary paths, even if they look versioned.
+   if(!Object.prototype.hasOwnProperty.call(m.assets,p))return unavailable();
+   const expected=m.assets[p];
+   try{
+     if((await caches.keys()).includes(name)){
+       const c=await caches.open(name);
+       const marker=await c.match(absolute(COMPLETE));
+       const r=await c.match(absolute(p));
+       if(marker&&await matches(r,expected))return r;
+     }
+     // Missing file, corrupt file, missing marker or evicted cache:
+     // revalidate the entire release, fetching only the defective entries.
+     await ensureRelease(m);
+     const c=await caches.open(name),r=await c.match(absolute(p));
+     if(await c.match(absolute(COMPLETE))&&await matches(r,expected))return r;
+   }catch(e){/* Offline, incorrect server bytes or storage failure. Fail closed. */}
+   return unavailable();
+ }
+ // Old releases may use their previously completed exact cache only.
+ // Never attempt repair with the current release's manifest or URLs.
  if(!(await caches.keys()).includes(name))return unavailable();
  const c=await caches.open(name);
  if(!await c.match(absolute(COMPLETE)))return unavailable();

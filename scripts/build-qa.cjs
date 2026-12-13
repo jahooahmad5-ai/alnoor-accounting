@@ -38,7 +38,7 @@ const head = '<head>';
 const boot = '<script>Store.start(';
 if (html.split(head).length !== 2 || html.split(boot).length !== 2) throw new Error('Unexpected HTML bootstrap');
 html = html.replace(head,head+'\n<meta http-equiv="Content-Security-Policy" content="'+policy+'">\n<meta name="robots" content="noindex,nofollow">');
-html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار R8.6.1 فقط — بيانات وهمية</div>');
+html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار R8.6.2 فقط — بيانات وهمية</div>');
 html = html.replace(boot,'<script>if(location.origin!=='+JSON.stringify(origin)+'||window.DAFTAR_CLOUD?.url!=='+JSON.stringify(api)+'){document.body.textContent="نسخة اختبار: تم إيقاف التشغيل بسبب عنوان غير معتمد";}else Store.start(');
 // Physical content-addressed paths, not mutable version query parameters.
 const digest=data=>crypto.createHash('sha256').update(data).digest('hex');
@@ -107,5 +107,5 @@ fs.writeFileSync(path.join(out,'sw.js'),sw);
 fs.writeFileSync(path.join(out,'print/sw.js'),printSw);
 fs.writeFileSync(path.join(out,'print/index.html'),printHtml);
 fs.writeFileSync(path.join(out,'_headers'),"/*\n  Content-Security-Policy: "+policy+"\n  X-Robots-Tag: noindex, nofollow\n");
-fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN022-R8.6.1',release_id:releaseId,worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
+fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN022-R8.6.2',release_id:releaseId,worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
 console.log('QA static build ready: '+(files.length+2)+' files, target '+worker);
