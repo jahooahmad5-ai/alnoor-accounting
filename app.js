@@ -482,6 +482,30 @@ function itemAccountingChange(it, patch) {
   const before=snapshot(db),after=snapshot(candidate);
   return before.some((m,i)=>m.est && Math.abs(m.cost-(after[i]?.cost??NaN))>1e-8);
 }
+// ALN-020: preserve the existing chronological keys, and resolve exact ties
+// identically on every device. A linked return follows its source within a tie.
+function stockDocOrder(documents) {
+  const timeOrder=(a,b)=>String(a.date).localeCompare(String(b.date)) || (b.early?1:0)-(a.early?1:0) || (a.created||0)-(b.created||0);
+  const key=d=>(d._tr?'t:':'i:')+String(d.id||'');
+  const compareKey=(a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0;
+  const sorted=documents.slice().sort((a,b)=>timeOrder(a,b)||compareKey(a,b));
+  const result=[];
+  for(let start=0;start<sorted.length;) {
+    let end=start+1;
+    while(end<sorted.length && timeOrder(sorted[start],sorted[end])===0) end++;
+    if(end===start+1) {result.push(sorted[start]);start=end;continue;}
+    const group=sorted.slice(start,end), sources=new Map(group.filter(d=>!d._tr).map(d=>[d.id,d]));
+    const emitted=new Set(), visiting=new Set();
+    function visit(d) {
+      if(emitted.has(d)||visiting.has(d)) return;
+      visiting.add(d);
+      if(!d._tr && d.returnOf && sources.has(d.returnOf)) visit(sources.get(d.returnOf));
+      visiting.delete(d);emitted.add(d);result.push(d);
+    }
+    group.forEach(visit);start=end;
+  }
+  return result;
+}
 function engine(audit = null) {
   if (_eng && !audit) return _eng;
   const E = [], stock = {}, moves = [];
@@ -502,8 +526,7 @@ function engine(audit = null) {
   const IT = new Map(db.items.map(it => [it.id, it]));
   const estCost = (id, unitVal, avg) => { const it = IT.get(id) || {}; return num(it.buyPrice) || (avg > 0 ? avg : 0) || r2(num(it.sellPrice) * AUTO_BUY) || unitVal * AUTO_BUY; };
   // الفواتير والنقل سوا بترتيب الوقت (النقل ما إله «early»)
-  const docs = [...db.invoices, ...(db.transfers || []).filter(t => t && Array.isArray(t.lines) && t.from && t.to).map(t => ({ ...t, _tr: 1 }))]
-    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || (b.early ? 1 : 0) - (a.early ? 1 : 0) || (a.created || 0) - (b.created || 0));
+  const docs = stockDocOrder([...db.invoices, ...(db.transfers || []).filter(t => t && Array.isArray(t.lines) && t.from && t.to).map(t => ({ ...t, _tr: 1 }))]);
   for (const inv of docs) {
     if (inv._tr) {
       // نقل بضاعة: من مكان لمكان (بلا قيد)، أو عجز: بيطلع من المخزون على الكلفة
