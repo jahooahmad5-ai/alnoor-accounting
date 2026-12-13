@@ -128,7 +128,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -q -d r8_recovery <<'SQL'
           set role authenticated;
           select set_config('test.uid','00000000-0000-0000-0000-00000000000a',false);
-          do $
+          do $$
           declare c uuid:='11111111-1111-1111-1111-111111111111'; stamp timestamptz; d jsonb; result jsonb; blocked boolean;
           begin
             blocked:=false;
@@ -156,9 +156,9 @@ jobs:
             result:=save_document_if_current(c,'vouchers','receipt1',null,true,stamp);
             if result->>'status' is distinct from 'saved' or not exists(select 1 from records where company_id=c and kind='vouchers' and id='receipt1' and deleted) then raise exception 'versioned soft deletion failed';end if;
             raise notice 'PASS 9: authorized versioned soft deletion works';
-          end $;
+          end $$;
           select set_config('test.uid','00000000-0000-0000-0000-00000000000b',false);
-          do $
+          do $$
           declare c uuid:='11111111-1111-1111-1111-111111111111'; r jsonb; blocked boolean:=false;
           begin
             r:=save_records_if_current(c,'[{"kind":"invoices","id":"rep_fence_sale","deleted":false,"expected_updated_at":null,"data":{"id":"rep_fence_sale","type":"sale","rep":"QA Rep","pay":"cash","cashAcc":"box","date":"2026-01-03","no":1,"lines":[{"item":"item","qty":1,"price":15}]}}]'::jsonb);
@@ -167,7 +167,7 @@ jobs:
             exception when insufficient_privilege then blocked:=true;end;
             if not blocked then raise exception 'cross-company write allowed';end if;
             raise notice 'PASS 10: representative versioned sale succeeds; cross-company write denied';
-          end $;
+          end $$;
           reset role;
           SQL
           echo 'Rehearsal complete; no external database or deployment accessed.'
