@@ -39,8 +39,9 @@ Bassets.set('/sw.js',Buffer.from(current.assets.get('/sw.js').toString().replace
 
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2','.ico':'image/x-icon'};
 const badPath='/release-assets/'+current.manifest.id+'/app.js';
-let phase='legacy',brokenRequests=0;
+let phase='legacy',brokenRequests=0,networkCut=false,blockedNetwork=0;
 const server=http.createServer((q,r)=>{
+ if(networkCut){blockedNetwork++;q.socket.destroy();return;}
  const p=new URL(q.url,'http://127.0.0.1').pathname;
  if(phase==='broken'&&p===badPath){brokenRequests++;r.writeHead(503,{'Cache-Control':'no-store'});return r.end('synthetic interrupted download');}
  if(phase==='B'){
@@ -77,7 +78,23 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
     page.on('response',r=>{if(r.status()>=400)trace.push(r.status()+' '+r.url());});
   }
   observe(p);
+  async function network(offline){
+    networkCut=offline;
+    await ctx.setOffline(offline);
+  }
+  async function assertDisconnected(){
+    // The browser's navigator.onLine flag alone is not reliable with CDP.
+    // Physically deny all HTTP traffic at the loopback server and verify
+    // an uncached request cannot reach the server successfully.
+    assert.equal(networkCut,true);
+    const reachable=await p.evaluate(async()=>{
+      try{await fetch('/commercial-network-probe-'+crypto.randomUUID(),{cache:'no-store',signal:AbortSignal.timeout(3000)});return true;}
+      catch(e){return false;}
+    });
+    assert.equal(reachable,false,'unexpected network response while disconnected');
+  }
   async function offlineReopen(label,version='7.71'){
+    await network(true);
     const previous=await p.evaluate(()=>performance.timeOrigin);
     const expected=await stored(p);
     const cdp=await ctx.newCDPSession(p);
@@ -94,7 +111,7 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
       await p.waitForFunction(t=>performance.timeOrigin!==t,previous,{timeout:20000});
       await waitBoot(p,version);
       assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
-      assert.equal(await p.evaluate(()=>navigator.onLine),false);
+      await assertDisconnected();
       assert.deepEqual(await stored(p),expected,'durable ledger changed on reload');
       console.log('Offline navigation '+label+': app booted under worker, disk exact');
     }catch(e){
@@ -117,10 +134,11 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   });
   const before=await stored(p),beforeMetrics=await p.evaluate(metrics);
   assert.equal(beforeMetrics.qty,8);
-  await ctx.setOffline(true);await p.reload();await waitBoot(p,'7.62');
+  await network(true);await p.reload();await waitBoot(p,'7.62');
+  await assertDisconnected();
   assert.deepEqual(await stored(p),before);assert.deepEqual(await p.evaluate(metrics),beforeMetrics);
   console.log('PASS 1: actual 7.62 ledger survives offline reload');
-  await ctx.setOffline(false);
+  await network(false);
   phase='broken';
   const failure=await p.evaluate(async()=>{
     const reg=await navigator.serviceWorker.getRegistration();
@@ -154,7 +172,7 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   const after=await stored(p);
   for(const key of ['accounts','items','invoices','vouchers'])assert.deepEqual(after[key],before[key],key+' changed during upgrade');
   console.log('PASS 3: actual 7.62 to 7.71, ledger metrics and durable rescue preserved');
-  await ctx.setOffline(true);await offlineReopen('before new invoice');
+  await network(true);await offlineReopen('before new invoice');
   assert.deepEqual(await p.evaluate(metrics),beforeMetrics);
   await p.evaluate(async()=>{
     db.invoices.push({...db.invoices.find(x=>x.id==='upgrade-sale'),id:'after-upgrade-sale',no:2,created:3,lines:[{item:'upgrade-item',qty:1,price:30}]});
@@ -170,6 +188,7 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   await p.close();pending.clear();p=await ctx.newPage();observe(p);
   await p.goto(origin+'/#/',{waitUntil:'domcontentloaded',timeout:20000});
   await waitBoot(p,'7.71');
+  await assertDisconnected();
   assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
   assert.deepEqual(await p.evaluate(metrics),post);
   assert.equal((await stored(p)).invoices.length,2);
@@ -179,7 +198,7 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   // only the executable package. Never restore an earlier ledger.
   const checkpoints=()=>p.evaluate(async()=>Promise.all((await Store.keys('bak:update-')).map(async k=>JSON.parse(await Store.get(k)))));
   async function switchBundle(next,version){
-    await ctx.setOffline(false);phase=next;
+    await network(false);phase=next;
     await p.evaluate(async()=>{
       const reg=await navigator.serviceWorker.getRegistration();
       await new Promise((resolve,reject)=>{
@@ -198,7 +217,7 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   await switchBundle('B',Bversion);
   assert.deepEqual(await p.evaluate(metrics),post);
   assert.ok((await checkpoints()).some(x=>x.fromVersion==='7.71'&&x.toVersion===Bversion&&JSON.stringify(x.db)===JSON.stringify(Aledger)));
-  await ctx.setOffline(true);
+  await network(true);
   await p.evaluate(async()=>{
     db.invoices.push({...db.invoices.find(x=>x.id==='upgrade-sale'),id:'during-B-sale',no:3,created:4,lines:[{item:'upgrade-item',qty:1,price:30}]});
     db.seq.sale=3;
@@ -212,7 +231,7 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   assert.deepEqual(await p.evaluate(metrics),Bmetrics);
   assert.ok((await checkpoints()).some(x=>x.fromVersion===Bversion&&x.toVersion==='7.71'&&JSON.stringify(x.db)===JSON.stringify(Bledger)));
   for(const key of ['accounts','items','invoices','vouchers','seq'])assert.deepEqual((await stored(p))[key],Bledger[key]);
-  await ctx.setOffline(true);await offlineReopen('after rollback');
+  await network(true);await offlineReopen('after rollback');
   assert.deepEqual(await p.evaluate(metrics),Bmetrics);
   assert.equal((await stored(p)).invoices.length,3);
   assert.deepEqual(errors,[]);
