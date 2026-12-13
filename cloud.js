@@ -908,6 +908,24 @@ const Cloud = (() => {
       await finishCloudAcceptance();
     }finally{window.__savingDocument=false;busy=false;pill();}
   }
+  function conflictDisplayRows(x, items) {
+    const local=x.local===undefined?null:JSON.parse(x.local),remote=x.remote.deleted?null:x.remote.data;
+    const value=(d,k)=>d?String(d[k]??'—'):'—';
+    const rows=[['الحالة',remote?'موجود':'محذوف',local?'موجود':'محذوف']];
+    for(const [k,label] of [['no','رقم المستند'],['date','التاريخ'],['pay','الدفع'],['party','حساب الطرف'],['cashAcc','الصندوق'],['discount','الحسم'],['addition','الإضافة'],['amount','مبلغ السند'],['note','ملاحظات']]){
+      if(remote?.[k]===undefined&&local?.[k]===undefined)continue;
+      rows.push([label,value(remote,k),value(local,k)]);
+    }
+    const names=new Map(items.map(i=>[i.id,i.name]));
+    const lines=(d)=>{const a=new Map(),count=new Map();for(const l of d?.lines||[]){const n=(count.get(l.item)||0)+1;count.set(l.item,n);a.set(JSON.stringify([l.item,n]),{name:names.get(l.item)||l.item,qty:l.qty,price:l.price,n});}return a;};
+    const r=lines(remote),l=lines(local);
+    for(const k of new Set([...r.keys(),...l.keys()])){
+      const a=r.get(k),b=l.get(k),d=a||b;
+      rows.push([d.name+(d.n>1?' ('+d.n+')':'')+' — الكمية',String(a?.qty??'—'),String(b?.qty??'—')]);
+      rows.push([d.name+(d.n>1?' ('+d.n+')':'')+' — السعر',String(a?.price??'—'),String(b?.price??'—')]);
+    }
+    return rows;
+  }
   function showConflictReview() {
     if(st.cloudAcceptance)return toast('يوجد قرار مراجعة محفوظ؛ اضغط مزامنة لاستكماله قبل أي مراجعة جديدة',1);
     if(busy || window.__savingDocument || window.__tabInactive) return toast('انتظر انتهاء الحفظ أو المزامنة',1);
@@ -917,10 +935,17 @@ const Cloud = (() => {
       const h=document.createElement('h3');h.textContent='مراجعة تعارض المستند';
       const note=document.createElement('p');note.textContent='قارن النسختين. اعتماد تعديلك سيستبدل المستند كاملاً (أو يحذفه إذا كان تعديلاً بالحذف)؛ لا يتم دمج الحقول تلقائياً. سيتم الاحتفاظ بنسخة إنقاذ.';
       dlg.append(h,note);
-      for(const [label,value] of [['نسخة السحابة الحالية',x.remote],['التعديل المحلي',x.local===undefined?{deleted:true}:JSON.parse(x.local)]]) {
+      const table=document.createElement('table');table.style.cssText='width:100%;table-layout:fixed;border-collapse:collapse;direction:rtl;font-size:13px';
+      const addRow=(values,header=false)=>{const tr=document.createElement('tr');for(const v of values){const td=document.createElement(header?'th':'td');td.textContent=v;td.style.cssText='white-space:normal;overflow-wrap:anywhere;vertical-align:top;padding:6px;border:1px solid #ccc';tr.append(td);}if(!header&&values[1]!==values[2])tr.style.background='#fef3c7';table.append(tr);};
+      addRow(['البيان','السحابة','تعديلي'],true);
+      for(const row of conflictDisplayRows(x,db.items))addRow(row);
+      dlg.append(table);
+      const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='التفاصيل التقنية الكاملة (اختياري)';details.append(summary);
+      for(const [label,value] of [['نسخة السحابة الحالية',x.remote],['التعديل المحلي',x.local===undefined?{deleted:true}:JSON.parse(x.local)]]){
         const title=document.createElement('b');title.textContent=label;
-        const pre=document.createElement('pre');pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;background:#f3f4f6;padding:8px;color:#111827';pre.textContent=JSON.stringify(value,null,2);dlg.append(title,pre);
+        const pre=document.createElement('pre');pre.style.cssText='direction:ltr;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;background:#f3f4f6;padding:8px;color:#111827';pre.textContent=JSON.stringify(value,null,2);details.append(title,pre);
       }
+      dlg.append(details);
       const close=document.createElement('button');close.type='button';close.textContent='إغلاق دون تغيير';close.className='btn';close.onclick=()=>dlg.close();
       const approve=document.createElement('button');approve.type='button';approve.className='btn pri';approve.textContent='اعتماد تعديلي بعد المراجعة';
       approve.onclick=async()=>{
