@@ -837,30 +837,95 @@ const Cloud = (() => {
     const n = list.reduce((z, x) => z + x.docs.filter(d => /^(invoices|vouchers|transfers|entries)\//.test(d.key)).length + x.rejected.length, 0);
     bar.querySelector('[data-msg]').textContent = '⚠️ استعاد المدير بيانات الشركة. ' + n + ' مستند لم يكن قد رُفع من هذا الجهاز عُزل ولم يُرفع. نزّله وراجعه مع المدير قبل إعادة إدخاله.';
   }
-  async function emergencyRestore(d, source) {
-    const company = st.company, name = st.companyName;
-    if (!linked() || !st.owner) throw new Error('الاستعادة الطارئة لمالك الشركة فقط');
-    if (source !== company) throw new Error('النسخة تخص شركة أخرى أو بلا معرّف — لم يتم استبدال البيانات');
-    if (!navigator.onLine) throw new Error('الاستعادة الطارئة تحتاج اتصالاً بالإنترنت');
+  // R8.4: only server-created snapshot IDs are accepted; never send ledger JSON.
+  const verifiedScope = () => linked() && st.owner && st.session?.uid ? st.company + '/' + st.session.uid : null;
+  const verifiedRequest = () => { const k = verifiedScope(); return k ? st.verifiedRestoreRequests?.[k] || null : null; };
+  function requireVerifiedOwner() {
+    const scope = verifiedScope();
+    if (!scope) throw new Error('الاستعادة الموثوقة لمالك الشركة فقط');
+    if (!navigator.onLine) throw new Error('يلزم اتصال بالإنترنت');
+    return { company: st.company, scope };
+  }
+  function checkVerifiedScope(scope) {
+    if (verifiedScope() !== scope) throw new Error('تغيّرت الشركة أو جلسة الدخول');
+  }
+  const verifiedRpc = (name, args) => http('/rest/v1/rpc/' + name, {method:'POST',body:JSON.stringify(args)});
+  async function verifiedSnapshotList() {
+    const {company,scope}=requireVerifiedOwner();
+    const rows=await verifiedRpc('list_verified_restore_snapshots',{p_company:company});
+    checkVerifiedScope(scope);
+    if (!Array.isArray(rows) || rows.some(r=>!Number.isSafeInteger(r.id)||r.id<=0||!Number.isSafeInteger(r.record_count)||r.record_count<1)) throw new Error('استجابة النسخ الموثوقة غير صالحة');
+    return rows;
+  }
+  async function captureVerifiedSnapshot() {
+    const {company,scope}=requireVerifiedOwner();
+    if (verifiedRequest()) throw new Error('أكمل طلب الاستعادة المعلق أولاً');
+    if (busy || window.__savingDocument || window.__tabInactive) throw new Error('انتظر اكتمال العملية الحالية');
     await sync(true);
-    if (busy || pending() || st.docConflict) throw new Error('أكمل المزامنة والمراجعة على هذا الجهاز أولاً');
-    const g = await genFetch(company);
-    if (g === null) throw new Error('الاستعادة والمسح لشركة مرتبطة بالسحابة موقوفان مؤقتاً لحماية عمليات الأجهزة الأخرى — تنزيل النسخ متاح');
-    const typed = prompt('⚠️ استعادة طارئة: ستُستبدل بيانات الشركة في السحابة، وستُعزل العمليات غير المرفوعة على الأجهزة الأخرى.\nاكتب اسم الشركة للتأكيد: ' + name);
-    if (typed === null) return false;
-    const reason = prompt('سبب الاستعادة:');
-    if (reason === null) return false;
-    if (!(await snapshotPre())) throw new Error('تعذّر حفظ نسخة الإنقاذ — لم تتم الاستعادة');
-    const rows = [];
-    for (const k of KINDS) for (const r of d[k] || []) rows.push({ kind: k, id: String(r.id), data: r });
-    rows.push({ kind: 'settings', id: 'main', data: { ...seed().settings, ...d.settings } });
-    if (st.company !== company) throw new Error('تغيّرت الشركة');
-    await http('/rest/v1/rpc/emergency_restore', { method: 'POST', body: JSON.stringify({ p_company: company, p_source_company: source, p_expected_generation: g, p_confirm_name: typed.trim(), p_reason: reason, p_records: rows }) });
-    st.gen = g + 1; st.genCompany = company; st.fullPush1 = 1; saveSt();
-    await openCompany({ id: company, name, owner: st.session.uid });
-    return true;
+    checkVerifiedScope(scope);
+    if (busy || pending() || st.docConflict || st.cloudAcceptance || lastErr) throw new Error('أكمل المزامنة والمراجعة أولاً');
+    const id=await verifiedRpc('capture_verified_restore_snapshot',{p_company:company});
+    checkVerifiedScope(scope);
+    if (!Number.isSafeInteger(id)||id<=0) throw new Error('لم يؤكد الخادم إنشاء النسخة');
+    return id;
+  }
+  // Persist the request before the network call. On lost response, retry the same UUID.
+  let verifiedRestoreBusy=false;
+  async function restoreVerifiedSnapshot(id) {
+    const {company,scope}=requireVerifiedOwner();
+    if (verifiedRestoreBusy || busy || window.__savingDocument || window.__tabInactive) throw new Error('انتظر اكتمال العملية الحالية');
+    let req=verifiedRequest();
+    if (req && id!=null && req.p_snapshot_id!==id) throw new Error('أكمل طلب الاستعادة المعلق أولاً');
+    if (!req && (!Number.isSafeInteger(id)||id<=0)) throw new Error('اختر نسخة موثوقة');
+    verifiedRestoreBusy=true;
+    try {
+      if (!req) {
+        await sync(true);
+        checkVerifiedScope(scope);
+        if (busy || pending() || st.docConflict || st.cloudAcceptance || lastErr) throw new Error('أكمل المزامنة والمراجعة على هذا الجهاز أولاً');
+        const g=await genFetch(company);
+        checkVerifiedScope(scope);
+        if (g===null) throw new Error('الاستعادة موقوفة حتى تحديث الخادم');
+        if (st.genCompany!==company || st.gen!==g || pending() || busy) throw new Error('تغير جيل البيانات — زامن وأعد المحاولة');
+        const typed=prompt('⚠️ استعادة طارئة: سيعود الدفتر للنسخة المحددة، وتُعزل العمليات القديمة. اكتب اسم الشركة: '+st.companyName);
+        if (typed===null) return false;
+        if (typed.trim()!==st.companyName) throw new Error('اسم الشركة غير مطابق');
+        const reason=prompt('سبب الاستعادة (5 أحرف على الأقل):');
+        if (reason===null) return false;
+        if (reason.trim().length<5) throw new Error('اكتب سبب الاستعادة');
+        window.__savingDocument=true;
+        if (!(await snapshotPre())) throw new Error('تعذّر حفظ نسخة الإنقاذ');
+        checkVerifiedScope(scope);
+        if (pending() || busy || st.docConflict || st.cloudAcceptance) throw new Error('توجد عمليات معلقة');
+        req={p_company:company,p_snapshot_id:id,p_expected_generation:g,p_request_id:crypto.randomUUID(),p_confirm_name:typed.trim(),p_reason:reason.trim()};
+        st.verifiedRestoreRequests=st.verifiedRestoreRequests||{};
+        st.verifiedRestoreRequests[scope]=req;
+        if(!saveSt()){delete st.verifiedRestoreRequests[scope];throw new Error('تعذّر حفظ طلب الاستعادة — لم يُرسل');}
+      }
+      window.__savingDocument=true;
+      const result=await verifiedRpc('restore_verified_snapshot',req);
+      checkVerifiedScope(scope);
+      if(result?.generation!==req.p_expected_generation+1) throw new Error('لم يؤكد الخادم نتيجة الاستعادة — أعد الطلب نفسه');
+      delete st.verifiedRestoreRequests[scope];
+      if(!saveSt()){st.verifiedRestoreRequests[scope]=req;throw new Error('تعذّر حفظ التأكيد — أعد الطلب نفسه');}
+      // Do not relabel old queued operations: normal generation reconciliation must run first.
+      window.__savingDocument=false;
+      await sync(true);
+      checkVerifiedScope(scope);
+      if(lastErr || st.genCompany!==company || st.gen<result.generation || busy) throw new Error('تمت الاستعادة على الخادم؛ يلزم إكمال المزامنة قبل اعتماد الدفتر المحلي');
+      return true;
+    } catch(e) {
+      // A definitive generation conflict cannot have committed this request (the
+      // server checks the persisted request UUID before the generation).
+      if(verifiedScope()===scope && e.status===400 && /ALNOOR_RESTORE_GENERATION|ALNOOR_VERIFIED_SNAPSHOT_REQUIRED/.test(e.message) && verifiedRequest()){
+        const keep=verifiedRequest(); delete st.verifiedRestoreRequests[scope];
+        if(!saveSt())st.verifiedRestoreRequests[scope]=keep;
+      }
+      throw e;
+    } finally {window.__savingDocument=false;verifiedRestoreBusy=false; pill();}
   }
   async function sync(manual) {
+    if (verifiedRequest()) { if(manual) toast('أكمل طلب الاستعادة المعلق أولاً',1); return; }
     versionScope();
     if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
     if (configured() && !st.session && st.company && !st.owner && st.posReq && navigator.onLine) await relink(manual);
@@ -1786,7 +1851,7 @@ const Cloud = (() => {
 
   // عضو بشركة مش صاحبها (متل المندوب) = وضع البيّاع تلقائياً على موبايله
   if (typeof applySellerUI === 'function') setTimeout(() => { applySellerUI(); route(); }, 0); // كمان شاشة القفل بتحتاج Cloud جاهز
-  return { track, card, sync, pill, exportPending, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, emergencyRestore, info: () => ({ dataCompany: st.dataCompany || null, restoreFence: !!(st.company && st.genCompany === st.company), bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), reviewPending: !!(st.docConflict&&st.docConflict.company===st.company), recoveryPending: !!st.cloudAcceptance, busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', userId: st.session?.uid || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
+  return { track, card, sync, pill, exportPending, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, verifiedSnapshotList, captureVerifiedSnapshot, restoreVerifiedSnapshot, info: () => ({ verifiedRestorePending: !!verifiedRequest(), dataCompany: st.dataCompany || null, restoreFence: !!(st.company && st.genCompany === st.company), bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), reviewPending: !!(st.docConflict&&st.docConflict.company===st.company), recoveryPending: !!st.cloudAcceptance, busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', userId: st.session?.uid || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
 })();
 window.Cloud = Cloud;
 if (/^#\/settings/.test(location.hash)) route();
