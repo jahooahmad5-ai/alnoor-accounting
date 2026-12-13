@@ -915,6 +915,16 @@ V.invoice = (id, q, view) => {
         return toast(priceBadMsg(it.name, t.sellPrice, t.buyPrice) + ' — اضغط ✏️ بجانب المادة', 1);
       }
     }
+    // Shop sales remain possible offline, but worsening shortages require explicit acknowledgement.
+    if(invLoc===SHOP && inv.type==='sale') {
+      const currentStock=engine().stock;
+      const previous=orig && orig.type==='sale' && locOf(orig)===SHOP ? orig.lines : [];
+      const warnings=saleStockWarnings(currentStock,db.items,lines,previous,SHOP);
+      if(warnings.length) {
+        const msg=warnings.map(x=>'• '+x.name+': الموجود '+fmt(x.before)+'، بعد الحفظ '+fmt(x.after)).join('\n');
+        if(!confirm('⚠️ هذا البيع سيزيد عجز مخزون المحل حسب آخر البيانات المتاحة على الجهاز.\n'+msg+'\n\nقد تكون بيانات أجهزة أخرى لم تصل بعد. هل تريد تسجيل البيع الفعلي والمتابعة؟')) return;
+      }
+    }
     // سيارة المندوب: بيبيع أكتر من اللي معه؟ تنبيه (أو منع إذا المدير مختار هيك)
     if (invLoc !== SHOP && inv.type === 'sale') {
       const need = {}, had = {};
