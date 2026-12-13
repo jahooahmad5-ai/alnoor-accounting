@@ -1,0 +1,18 @@
+name: R8 isolated QA bundle
+on:
+  push:
+    branches:
+      - fix/aln022-r8-candidate
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/build-qa.cjs
+      - run: node scripts/check-r8-qa.cjs
