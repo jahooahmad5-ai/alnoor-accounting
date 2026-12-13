@@ -20,3 +20,6 @@ Commercial packaging run 49155688862 succeeded: 53 verified manifest paths, 21 b
 
 ## Browser run 49156064763
 PASS 1–3 on actual legacy 7.62: offline reload, failed verified worker install preserves old ledger, successful upgrade preserves financial metrics and exact rescue. First 7.71 offline reload and durable save passed before line 96; second reload timed out waiting for the browser load event. PASS 4 not certified. New navigation checks require DOMContentLoaded, new document time origin, actual full boot, controlling worker, offline state, and unchanged original/new ledger assertions, with request and error diagnostics. No accounting or deployed code changed. Pending rerun.
+
+## Browser run 49156383621
+PASS 1–3 repeated, first 7.71 offline navigation completed. Second reload aborted calc.js and root navigation and timed out; no pageerror. Root cause not yet proven. The test had treated Cloud and route booted as full script readiness even though calc.js is loaded last by Store.start. Require Calc and complete document state before saving and reopening, leave loopback requests unintercepted (non-loopback DNS blocked and external routing denied), and require both reload and closed-tab reopening with exact new financial metrics. No app/runtime changes. PASS 4 remains pending.

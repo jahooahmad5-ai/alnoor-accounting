@@ -23,7 +23,7 @@ const server=http.createServer((q,r)=>{
  if(!body){r.writeHead(404);return r.end();}
  r.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'});r.end(body);
 });
-const waitBoot=async(p,v)=>p.waitForFunction(v=>typeof APP_VERSION!=='undefined'&&APP_VERSION===v&&typeof booted!=='undefined'&&booted&&window.Store&&Store.info().idb&&window.Cloud,v,{timeout:20000});
+const waitBoot=async(p,v)=>p.waitForFunction(v=>typeof APP_VERSION!=='undefined'&&APP_VERSION===v&&typeof booted!=='undefined'&&booted&&window.Store&&Store.info().idb&&window.Cloud&&window.Calc&&document.readyState==='complete',v,{timeout:20000});
 const metrics=()=>({ids:db.invoices.map(x=>x.id).sort(),receipts:db.vouchers.map(x=>x.id).sort(),qty:engine().stock['upgrade-item'].qty,roll:rollAll(),totals:sums()});
 const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-v1')));
 (async()=>{
@@ -33,7 +33,9 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   const origin='http://127.0.0.1:'+server.address().port;
   browser=await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
   ctx=await browser.newContext();
-  await ctx.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort('blockedbyclient'));
+  // The browser resolver blocks all non-loopback hosts; route external
+  // requests only. Do not intercept offline same-origin navigations.
+  await ctx.route(u=>u.origin!==origin,r=>r.abort('blockedbyclient'));
   await ctx.addInitScript(()=>{if(!sessionStorage.getItem('commercial-init')){sessionStorage.setItem('commercial-init','1');if(!localStorage.getItem('daftar-cloud-v1'))localStorage.setItem('daftar-cloud-v1',JSON.stringify({url:'https://local-only.invalid',dirty:{}}));}});
   let p=await ctx.newPage();
   const errors=[],trace=[],pending=new Map();
@@ -121,6 +123,14 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   await offlineReopen('after new invoice');
   const post=await p.evaluate(metrics);
   assert.equal(post.qty,7);assert.deepEqual(post.ids,['after-upgrade-sale','upgrade-sale']);
+  assert.equal((await stored(p)).invoices.length,2);
+  assert.deepEqual(errors,[]);
+  // Also exercise a truly closed tab and a fresh tab in the same profile.
+  await p.close();pending.clear();p=await ctx.newPage();observe(p);
+  await p.goto(origin+'/#/',{waitUntil:'domcontentloaded',timeout:20000});
+  await waitBoot(p,'7.71');
+  assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
+  assert.deepEqual(await p.evaluate(metrics),post);
   assert.equal((await stored(p)).invoices.length,2);
   assert.deepEqual(errors,[]);
   console.log('PASS 4: new offline sale survives real 7.71 reload; previous sale retained');
