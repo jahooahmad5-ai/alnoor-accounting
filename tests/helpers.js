@@ -57,6 +57,7 @@ function fakeCloud(opts = {}) {
     }
     if (u.includes('/auth/v1/signup')) return json({ access_token: 'new', refresh_token: 'r', expires_in: 3600, user: { id: 'u-new', email: 'pos-new@pos.daftar.app' } });
     if (u.includes('/auth/v1/token')) return json({ access_token: 'tok', refresh_token: 'r', expires_in: 3600, user: { id: opts.loginUid || 'u-owner', email: 'boss@test' } });
+    if (u.includes('/auth/v1/user') && m === 'GET') return json({id:opts.loginUid || 'u-owner',email:'boss@test',factors:[]});
     if (u.includes('/rest/v1/pos_requests')) {
       if(m!=='GET')return json('',201);
       // Existing fixtures without explicit activation requests represent an approved representative.

@@ -164,7 +164,13 @@ const Cloud = (() => {
   const request=async(s,path,method='GET',body)=>{check();const result=await call(s,path,method,body);check();return result;};
   const uid=s=>s?.user?.id;
   function validate(s){if(!uid(s)||typeof s.access_token!=='string'||!s.access_token||typeof s.refresh_token!=='string'||!s.refresh_token)throw Error('رد تسجيل الدخول غير صالح');return s;}
-  function verified(user){if(user.factors!=null&&!Array.isArray(user.factors))throw Error('تعذّر التحقق من إعدادات الحماية');return (user.factors||[]).filter(f=>f.status==='verified');}
+  function verified(user){
+    // Auth omits the factors property for users with no factors.
+    const factors=user?.factors;
+    if(factors===undefined)return [];
+    if(!Array.isArray(factors)||factors.some(f=>!f||!validId(f.id)||!['verified','unverified'].includes(f.status)||typeof f.factor_type!=='string'))throw Error('تعذّر التحقق من إعدادات الحماية');
+    return factors.filter(f=>f.status==='verified');
+  }
   async function getUser(s){validate(s);const u=await request(s,'/user');if(u?.id!==uid(s))throw Error('تغيّر الحساب أثناء التحقق');return u;}
   async function complete(s,factors,secret){
     const choices=factors.filter(f=>f.factor_type==='totp'&&validId(f.id));
@@ -185,11 +191,17 @@ const Cloud = (() => {
   }
   async function stepUp(s){
     validate(s);check();
-    const factors=verified(s.user);
-    if(!factors.length)return s;
+    // Never decide MFA from the password-token response. Fetch the authoritative
+    // user with this candidate token before installing any local session.
+    const user=await getUser(s);
+    const factors=verified(user);
+    if(!factors.length&&Array.isArray(s.user.factors)&&s.user.factors.some(f=>f?.status==='verified'))
+      throw Error('تغيّرت إعدادات الحماية — أعد تسجيل الدخول');
+    const fresh={...s,user};
+    if(!factors.length)return fresh;
     const c=claims(s.access_token);
-    if(c?.aal==='aal2'&&c?.sub===uid(s))return s;
-    return complete(s,factors);
+    if(c?.aal==='aal2'&&c?.sub===uid(s))return fresh;
+    return complete(fresh,factors);
   }
   async function enroll(s){
     validate(s);const user=await getUser(s);s={...s,user};
