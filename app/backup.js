@@ -124,11 +124,12 @@ function backupReplacementAllowed() {
 }
 // استعادة نسخة: المحلي غير المرتبط كما كان؛ الشركة المرتبطة عبر الاستعادة الطارئة على الخادم فقط
 async function restoreLedger(d, source) {
-  const ci = window.Cloud ? Cloud.info() : null;
-  if (!ci?.company || !ci.restoreFence || !ci.owner) return await replaceLedgerSafely(d);
-  if (!canSaveDocument()) return false;
-  try { return await Cloud.emergencyRestore(d, source); }
-  catch (e) { toast(e.message, 1); return false; }
+  // Files and local snapshots may never replace a linked company's ledger.
+  if (window.Cloud && Cloud.info().company) {
+    toast('الاستعادة والمسح من الملفات موقوفان مؤقتاً — اختر نسخة موثوقة من الخادم',1);
+    return false;
+  }
+  return await replaceLedgerSafely(d);
 }
 async function replaceLedgerSafely(d) {
   if(!canSaveDocument()||!backupReplacementAllowed())return false;
@@ -231,9 +232,10 @@ async function cloudBackupCard(el) {
   const title = `<p style="margin-top:12px"><b>☁️ النسخ اليومية على السحابة</b> <small class="muted">(نسخة كل يوم، آخر 30 يوم — بتضل حتى لو ضاع الموبايل)</small></p>`;
   if (!ci.owner) { el.innerHTML = title + '<p class="muted">⚠️ تعمل هذه النسخ فقط عند تفعيل <b>المزامنة السحابية</b> (في الأعلى). بدونها، إذا فُقد الجهاز أو مُسح المتصفح تضيع البيانات وكل النسخ التي عليه.</p>'; return; }
   el.innerHTML = title + '<p class="muted">جارٍ التحميل…</p>';
-  let list = [], err = '';
+  let list = [], err = '', verified = [], verifiedErr = '';
   try { list = await Cloud.backupList(); } catch (e) { err = e.message; }
-  if (!el.isConnected) return;
+  try { verified = await Cloud.verifiedSnapshotList(); } catch (e) { verifiedErr = e.message; }
+  if (!el.isConnected || Cloud.info().company !== ci.company || Cloud.info().userId !== ci.userId || !Cloud.info().owner) return;
   const tblMissing = /supabase\.sql/.test(err);
   const row = b => {
     const n = b.info || {}, t = b.created_at ? new Date(b.created_at).toTimeString().slice(0, 5) : '';
@@ -244,10 +246,34 @@ async function cloudBackupCard(el) {
     (tblMissing ? '<p class="muted">⚠️ قاعدة البيانات بحاجة إلى تحديث: افتح Supabase ← SQL Editor ← الصق ملف <b>supabase.sql</b> كاملاً ← Run (مرة واحدة).</p>'
       : err ? `<p class="muted">⚠️ ما قدرنا نجيب النسخ: ${esc(err)}</p>`
       : list.length ? list.map(row).join('') : '<p class="muted">لا توجد بعد — تُنشأ أول نسخة مع المزامنة القادمة.</p>') +
-    '<div class="acts"><button class="btn" data-cb="now">☁️ نسخة الآن</button></div>';
+    '<div class="acts"><button class="btn" data-cb="now">☁️ نسخة الآن</button></div>' +
+    '<p style="margin-top:16px"><b>🔒 نسخ موثوقة من الخادم</b></p><p class="muted">النسخ القديمة للتحميل فقط. أنشئ نسخة موثوقة بعد المزامنة؛ الاستعادة تستبدل الدفتر السحابي وتعزل العمليات القديمة.</p>' +
+    (verifiedErr ? '<p class="muted">الاستعادة الموثوقة غير متاحة: '+esc(verifiedErr)+'</p>' :
+      (verified.length ? verified.map(v=>`<div class="bk-row"><div><b>نسخة #${esc(String(v.id))}</b><br><small class="muted">${esc(v.created_at || '')} — ${num(v.record_count)} سجل</small></div><div class="acts"><button class="btn" data-cb="verified-restore" data-id="${v.id}">استعادة موثوقة</button></div></div>`).join('') : '<p class="muted">لا توجد نسخ موثوقة بعد.</p>')+
+      '<div class="acts"><button class="btn" data-cb="verified-capture">إنشاء نسخة موثوقة الآن</button></div>')+
+    (Cloud.info().verifiedRestorePending ? '<p class="muted">طلب استعادة لم يُؤكّد بعد. أعد الطلب نفسه قبل متابعة المزامنة.</p><button class="btn" data-cb="verified-retry">متابعة طلب الاستعادة</button>' : '');
   el.onclick = async e => {
     const b = e.target.closest('[data-cb]'); if (!b) return;
+    if (Cloud.info().company !== ci.company || Cloud.info().userId !== ci.userId || !Cloud.info().owner) return toast('تغيّرت الشركة أو الجلسة',1);
+    const action = b.dataset.cb;
+    if (action === 'verified-capture' || action === 'verified-restore' || action === 'verified-retry') {
+      b.disabled=true;
+      try {
+        if (action==='verified-capture') {
+          if (!canSaveDocument()) return;
+          await Cloud.captureVerifiedSnapshot(); toast('تم إنشاء نسخة موثوقة');
+        } else {
+          if (action!=='verified-retry' && !canSaveDocument()) return;
+          const id=action==='verified-retry' ? null : Number(b.dataset.id);
+          if (id!==null && !verified.some(v=>v.id===id)) throw new Error('اختر نسخة موثوقة من القائمة');
+          if (await Cloud.restoreVerifiedSnapshot(id)) { toast('تمت الاستعادة والمزامنة'); go('#/'); return; }
+        }
+      } catch(e) { toast(e.message,1); }
+      finally { b.disabled=false; if(el.isConnected) cloudBackupCard(el); }
+      return;
+    }
     const day = b.dataset.d;
+    if(action==='back') return toast('الاستعادة والمسح من النسخ القديمة موقوفان مؤقتاً — اختر نسخة موثوقة من الخادم',1);
     if (b.dataset.cb === 'now') {
       b.disabled = true;
       try { await Cloud.cloudBackup(true); toast('✓ انحفظت نسخة على السحابة'); cloudBackupCard(el); }
@@ -267,10 +293,6 @@ async function cloudBackupCard(el) {
       const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
       return;
     }
-    if (!validBackup(d)) return toast('النسخة تالفة', 1);
-    if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nاستعادة طارئة على الخادم للمالك فقط: تُعزل العمليات غير المرفوعة على الأجهزة الأخرى.\n\nمتابعة؟`)) return;
-    if (!(await restoreLedger(d, ci.company))) return;
-    toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };
 }
 // كل ما ينفتح البرنامج أو يرجع للواجهة: إذا اليوم لسا ما انعملت نسخة منعملها
