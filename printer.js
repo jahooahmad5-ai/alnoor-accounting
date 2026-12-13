@@ -116,7 +116,7 @@ const Receipt = (() => {
       row('كامل الحساب', kamel, { size: 24, bold: 1 });
       row('الدفعة', paidB, { size: 23 });
       ops.push({ k: 'hr' });
-      row('رصيد الحساب الحالي', B.after, { size: 26, bold: 1, box: 1 });
+      row(opt && opt.before != null ? 'الرصيد المتوقع بعد الحفظ' : 'رصيد الحساب الحالي', opt && opt.before != null ? B.after : B.now, { size: 26, bold: 1, box: 1 });
     } else if (!(a && typeof isWalkin === 'function' && isWalkin(a.id))) { // الزبون العام: مجموع الفاتورة بس
       row('الدفعة', paidB, { size: 23 });
       // بلا حساب الزبون (موبايل المندوب): قديش باقي من هالفاتورة بس — عليه أو إله
@@ -632,7 +632,7 @@ const Receipt = (() => {
       rows.push(['مجموع الفاتورة', netB, { bold: 1, base: netB }]);
       if (B) {
         rows.push(['الحساب القديم', B.before, { base: B.before }], ['كامل الحساب', r2(B.after + paidB * sgn), { bold: 1, base: r2(B.after + paidB * sgn) }],
-          ['الدفعة', paidB, { base: paidB }], ['رصيد الحساب الحالي', B.after, { bold: 1, hi: 1, base: B.after }]);
+          ['الدفعة', paidB, { base: paidB }], ['رصيد الحساب الحالي', B.now, { bold: 1, hi: 1, base: B.now }]);
       } else if (!walk) {
         rows.push(['الدفعة', paidB, { base: paidB }]);
         const rest = r2(netB - paidB);
