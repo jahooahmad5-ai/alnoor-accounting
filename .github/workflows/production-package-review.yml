@@ -27,3 +27,19 @@ jobs:
             commercial-review-evidence.json
           if-no-files-found: error
           retention-days: 7
+      - run: node scripts/review-compatible-recovery.cjs
+      - run: node scripts/prepare-migration-review.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: commercial-recovery-reference-REVIEW-ONLY
+          path: |
+            commercial-recovery-reference/
+            commercial-recovery-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: commercial-migration-REVIEW-ONLY
+          path: commercial-migration-review/
+          if-no-files-found: error
+          retention-days: 7
