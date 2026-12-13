@@ -85,8 +85,11 @@ function backupReplacementAllowed() {
     toast('توجد عمليات معلّقة أو مراجعة غير مكتملة — أكمل المزامنة والمراجعة قبل الاستعادة أو المسح',1);
     return false;
   }
-  if(ci?.company&&(!ci.linked||!ci.owner||!navigator.onLine)){
-    toast('استعادة بيانات شركة مرتبطة تتطلب اتصال المدير بالسحابة',1);
+  // A local queue check cannot see offline work on another device. Until a
+  // server-side restore generation and write fence exist, deny destructive
+  // replacement for every linked company, even with an empty local queue.
+  if(ci?.company){
+    toast('الاستعادة والمسح لشركة مرتبطة بالسحابة موقوفان مؤقتاً لحماية عمليات الأجهزة الأخرى — تنزيل النسخ متاح',1);
     return false;
   }
   return true;
@@ -171,7 +174,7 @@ async function autoBackupCard(el) {
       return;
     }
     const label = it.k === 'bak:pre' ? 'الحالة التي كانت قبل آخر استرجاع' : 'يوم ' + it.k.slice(4);
-    if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
+    if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\nهذا الاستبدال متاح للبيانات المحلية غير المرتبطة فقط.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
     b.disabled = true;
     try {
       if (!canSaveDocument()) { b.disabled = false; return; }
@@ -224,7 +227,7 @@ async function cloudBackupCard(el) {
       return;
     }
     if (!validBackup(d)) return toast('النسخة تالفة', 1);
-    if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها من «قبل آخر استرجاع»)\n\nمتابعة؟`)) return;
+    if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nالاستعادة لشركة مرتبطة بالسحابة موقوفة مؤقتاً لحماية عمليات الأجهزة الأخرى. يمكنك تنزيل النسخة بدلاً من ذلك.\n\nمتابعة؟`)) return;
     if (!(await replaceLedgerSafely(d))) return;
     toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };

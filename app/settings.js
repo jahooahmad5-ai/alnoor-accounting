@@ -151,7 +151,7 @@ V.settings = (id, q, view) => {
     },
     reset: async () => {
       const cloud = !!(window.Cloud && Cloud.info().company);
-      if (!confirm('مسح كل البيانات نهائياً؟' + (cloud ? '\n\n⚠️ أنت متصل بالسحابة: ستُحذف بيانات الشركة من السحابة ومن كل الأجهزة (وجهاز المندوب)!' : ''))) return;
+      if (!confirm('مسح كل البيانات نهائياً؟' + (cloud ? '\n\n⚠️ المسح لشركة مرتبطة بالسحابة موقوف مؤقتاً لحماية عمليات الأجهزة الأخرى.' : ''))) return;
       if (prompt('اكتب كلمة: مسح') !== 'مسح') return;
       if (await replaceLedgerSafely(seed())) { toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/'); }
     },

@@ -67,7 +67,7 @@ module.exports = [
     }
   })),
   {
-    name:'ALN-003: complete file restores invoices, vouchers, balances and stock after reload; rescue copy retains newer data',
+    name:'ALN-003: linked company refuses restore both with and without local pending operations',
     fn:async base=>{
       const p=await ownerPage(base);
       try {
@@ -97,16 +97,37 @@ module.exports = [
         }
         await p.waitForFunction(()=>Cloud.info().pending===0&&!Cloud.info().busy);
         await settings(p);
-        // Select the same file again; reset the input to trigger change.
+        const cleanBefore=await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+        p.cloud.pushed.length=0;
         await p.locator('#imp').setInputFiles([]);
         await upload(p,fixture);
-        await p.waitForFunction(()=>db.invoices.some(i=>i.id==='qa-invoice')&&!window.__savingDocument&&location.hash==='#/');
+        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
+        assert.deepEqual(await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')})),cleanBefore);
+        assert.equal(await p.evaluate(()=>Cloud.info().pending),0);
+        assert.equal(p.cloud.pushed.length,0);
+        assert.deepEqual(p.errors,[]);
+      } finally {await p.context().close();}
+    }
+  },
+  {
+    name:'ALN-003: unlinked local restore preserves full ledger and pre-restore rescue copy',
+    fn:async base=>{
+      const p=await page(base,{cloud:null,device:{serviceWorkers:'block'}});
+      try {
+        await p.waitForFunction(()=>booted && Store.info().idb && !Cloud.info().company);
+        const fixture=await sample(p);
+        await p.evaluate(async d=>{db=d;if(!(await save())||!(await Store.flush()))throw Error('fixture save failed');},fixture);
+        const expected=await p.evaluate(snapshot);
+        assert.equal(expected.stock['qa-item'].qty,8);
+        await p.evaluate(async()=>{db.invoices=[];db.vouchers=[];db.settings.company='QA later state';if(!(await save())||!(await Store.flush()))throw Error('later save failed');});
+        const later=await p.evaluate(()=>JSON.parse(JSON.stringify(db)));
+        assert.equal(await p.evaluate(d=>replaceLedgerSafely(d),fixture),true);
         assert.deepEqual(await p.evaluate(snapshot),expected);
         const saved=await p.evaluate(async()=>({disk:JSON.parse(await Store.get('daftar-db-v1')),rescue:JSON.parse(await Store.get('bak:pre')).db}));
-        assert.deepEqual(saved.disk,expected.db);
-        assert.deepEqual(saved.rescue,later);
+        assert.deepEqual(saved.disk,expected.db);assert.deepEqual(saved.rescue,later);
+        assert.equal(p.cloud.pushed.length,0);
         await p.reload();
-        await p.waitForFunction(()=>typeof db!=='undefined'&&typeof booted!=='undefined'&&booted&&window.Cloud&&Cloud.info().owner&&db.invoices.some(i=>i.id==='qa-invoice'));
+        await p.waitForFunction(()=>booted&&db.invoices.some(i=>i.id==='qa-invoice'));
         assert.deepEqual(await p.evaluate(snapshot),expected);
         assert.deepEqual(p.errors,[]);
       } finally {await p.context().close();}

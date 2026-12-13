@@ -34,7 +34,7 @@ module.exports = [
     },
   },
   {
-    name: 'الرجوع لنسخة السحابة من الإعدادات بيرجّع البيانات وبيوصل للسحابة، وزر النسخة بالرئيسية بيذكّر بنسخة برا السحابة كل أسبوع',
+    name: 'الرجوع لنسخة السحابة موقوف لحماية الأجهزة الأخرى، وتذكير النسخ الخارجية يبقى فعالاً',
     fn: async base => {
       const p = await page(base, { cloud: OWNER });
       await addData(p); await syncNow(p);
@@ -49,14 +49,15 @@ module.exports = [
       await p.evaluate(async () => { db.items.push({ id: 'new1', name: 'جديدة' }); save(); await Store.flush(); });
       await p.go('#/settings'); await p.waitForTimeout(800);
       assert.strictEqual(await p.locator('#cloudBk .bk-row').count(), 1);
-      p.cloud.pushed.length = 0;
-      await p.locator('#cloudBk [data-cb=back]').click(); await p.waitForTimeout(2500);
-      assert.strictEqual(await p.evaluate(() => db.items.length), 5);
-      assert.ok(p.cloud.pushed.some(x => x.id === 'new1' && x.deleted), 'المادة الجديدة لازم تنمسح من السحابة كمان');
-      // وفيك ترجع للحالة يلي كانت قبل الرجوع
-      await p.go('#/settings'); await p.waitForTimeout(800);
-      await p.locator('#autoBk .bk-row', { hasText: 'قبل آخر رجوع' }).locator('[data-bk=back]').click(); await p.waitForTimeout(500);
-      assert.ok(await p.evaluate(() => db.items.some(i => i.id === 'new1')));
+      await syncNow(p);
+      await p.waitForFunction(()=>!Cloud.info().busy&&Cloud.info().pending===0);
+      const before=await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+      p.cloud.pushed.length=0;
+      await p.locator('#cloudBk [data-cb=back]').click();
+      await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
+      assert.deepStrictEqual(await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')})),before);
+      assert.strictEqual(p.cloud.pushed.length,0);
+      assert.ok(await p.locator('#cloudBk [data-cb=dl]').count());
       assert.deepStrictEqual(p.errors, []);
     },
   },
