@@ -26,3 +26,6 @@ PASS 1–3 repeated, first 7.71 offline navigation completed. Second reload abor
 
 ## Browser run 49156568372
 PASS 1–4, including reload and closed-tab reopening after new offline sale. No runtime fix was needed: the full-bootstrap wait and loopback routing correction fixed the test. Added sealed A→B→A real app rollback rehearsal using synthetic B version of same runtime; preserve post-A sale and B sale, exact checkpoints and balances/stock. It does not certify downgrade to 7.62 or cloud schema rollback. CI pending. Production remains HOLD.
+
+## Browser run 49156775619
+Packaging and PASS 1–3 repeated; the first offline reload passed. The second offline reload intermittently timed out with no request or JS error observed, before rollback executed. Prior PASS 4 (49156568372) is real but not yet reliably reproducible. Changed test navigation driver to real document-initiated location.reload with bounded new-document and full-boot checks, explicit offline/controller checks, exact durable ledger equality, and CDP lifecycle diagnostics. No retries or fallback masking a failure. No runtime change or commercial approval. The B rollback remains unexecuted pending CI.

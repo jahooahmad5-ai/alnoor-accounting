@@ -79,19 +79,30 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   observe(p);
   async function offlineReopen(label,version='7.71'){
     const previous=await p.evaluate(()=>performance.timeOrigin);
+    const expected=await stored(p);
+    const cdp=await ctx.newCDPSession(p);
+    const nav=[];
+    cdp.on('Page.frameNavigated',e=>{if(!e.frame.parentId)nav.push({url:e.frame.url,loaderId:e.frame.loaderId});});
+    cdp.on('Page.lifecycleEvent',e=>nav.push({event:e.name,loaderId:e.loaderId}));
+    await cdp.send('Page.enable');
+    await cdp.send('Page.setLifecycleEventsEnabled',{enabled:true});
     try{
-      // The load event also waits for non-accounting resources. Require an
-      // actual new committed navigation, then full dynamic application boot.
-      await p.reload({waitUntil:'domcontentloaded',timeout:20000});
+      // Initiate a real browser reload from the app document rather than
+      // coupling the test to Playwright's navigation-event waiter.
+      // No retry or fallback: a failure to boot a NEW document fails the test.
+      await p.evaluate(()=>{setTimeout(()=>location.reload(),0);});
+      await p.waitForFunction(t=>performance.timeOrigin!==t,previous,{timeout:20000});
       await waitBoot(p,version);
-      await p.waitForFunction(t=>performance.timeOrigin!==t,previous);
       assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
       assert.equal(await p.evaluate(()=>navigator.onLine),false);
-      console.log('Offline navigation '+label+': app booted under worker');
+      assert.deepEqual(await stored(p),expected,'durable ledger changed on reload');
+      console.log('Offline navigation '+label+': app booted under worker, disk exact');
     }catch(e){
-      console.error('Offline navigation failed '+label,JSON.stringify({pending:[...pending.values()],trace:trace.slice(-40),errors}));
+      let state;
+      try{state=await Promise.race([p.evaluate(()=>({timeOrigin:performance.timeOrigin,ready:document.readyState,version:typeof APP_VERSION==='undefined'?null:APP_VERSION,calc:!!window.Calc,boot:typeof booted!=='undefined'&&booted,controller:!!navigator.serviceWorker.controller})),new Promise(r=>setTimeout(()=>r('evaluation timed out'),2000))]);}catch(err){state=String(err);}
+      console.error('Offline navigation failed '+label,JSON.stringify({state,nav:nav.slice(-30),pending:[...pending.values()],trace:trace.slice(-40),errors}));
       throw e;
-    }
+    }finally{await cdp.detach().catch(()=>{});}
   }
   await p.goto(origin+'/#/');
   await waitBoot(p,'7.62');
