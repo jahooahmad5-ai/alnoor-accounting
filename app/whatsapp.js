@@ -185,7 +185,7 @@ function waInvoiceText(inv) {
       const k = docRate(inv), netB = r2(t.net * k), sgn = ['sale', 'purchase'].includes(inv.type) ? 1 : -1;
       const paidB = inv.pay === 'cash' ? netB : paidBase(inv);
       const o = x => (oldOn() ? ` (قديم ${oldAmt(x)})` : '');
-      s += `————————\nالحساب القديم: ${fmt(B.before)}${o(B.before)}\nكامل الحساب: ${fmt(B.after + paidB * sgn)}${o(B.after + paidB * sgn)}\nالدفعة: ${fmt(paidB)}${o(paidB)}\n*رصيد الحساب الحالي: ${fmt(B.after)}*${o(B.after)}\n`;
+      s += `————————\nالحساب القديم: ${fmt(B.before)}${o(B.before)}\nكامل الحساب: ${fmt(B.after + paidB * sgn)}${o(B.after + paidB * sgn)}\nالدفعة: ${fmt(paidB)}${o(paidB)}\n*رصيد الحساب الحالي: ${fmt(B.now)}*${o(B.now)}\n`;
     }
   }
   return s + 'شكراً لتعاملكم معنا 🌹';
