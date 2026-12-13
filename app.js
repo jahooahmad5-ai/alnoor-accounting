@@ -172,6 +172,7 @@ function save() {
 // Financial documents: do not announce success or discard a draft until local storage confirms.
 function canSaveDocument() {
   if (window.__savingDocument || window.__tabInactive) return false;
+  if (window.Cloud && Cloud.info().verifiedRestorePending) { toast('أكمل طلب الاستعادة المعلق من الإعدادات قبل حفظ مستند جديد',1); return false; }
   if (readOnly()) { expiredStop(); return false; }
   return true;
 }
