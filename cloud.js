@@ -806,9 +806,27 @@ const Cloud = (() => {
     x.remote={data:r.data,deleted:r.deleted,updated_at:r.updated_at};
     return x;
   }
+  // Special accounting links must never be silently rebased one document at a time.
+  function specialConflictReview(x,ledger,owner){
+    const l=x.local===undefined?null:JSON.parse(x.local),r=x.remote?.deleted?null:x.remote?.data;
+    const special=d=>d&&(d.costPosting||d.returnOf||d.fxSettlement||d.cur==='fx'||['saleReturn','purchaseReturn'].includes(d.type));
+    if(special(l)||special(r))return true;
+    const linked=x.kind==='invoices'&&((ledger.invoices||[]).some(d=>d.returnOf===x.id)||(ledger.vouchers||[]).some(v=>v.fxSettlement?.invoiceId===x.id));
+    if(linked)return true;
+    // A representative cannot prove that all related receipts are visible under RLS.
+    if(!owner&&(l?.pay==='credit'||r?.pay==='credit'||l?.inv||r?.inv||
+      (x.kind==='invoices'&&(ledger.vouchers||[]).some(v=>v.inv===x.id))))return true;
+    return false;
+  }
+  async function singleReviewAllowed(x){
+    if(specialConflictReview(x,db,st.owner))throw Error('هذا التعارض يحتاج مراجعة محاسبية للمستندات المرتبطة؛ بقي تعديلك محفوظاً');
+    if(st.owner&&await loadSaleGroup(x))throw Error('راجع الفاتورة وسنداتها معاً');
+  }
   async function approveReviewedConflict(x) {
     if(busy || window.__savingDocument || window.__tabInactive || !conflictStillCurrent(x))
       throw new Error('تغيّرت العملية أو بدأت مزامنة — أعد المراجعة');
+    await singleReviewAllowed(x);
+    if(busy||window.__savingDocument||window.__tabInactive||!conflictStillCurrent(x))throw Error('تغيّرت العملية أثناء التحقق');
     const archive={...pendingExport(),reviewed:{kind:x.kind,id:x.id,remote:x.remote}};
     const key='alnoor-conflict:'+x.company+':'+x.id+':'+Date.now();
     const raw=JSON.stringify(archive);
@@ -956,12 +974,12 @@ const Cloud = (() => {
       if(r?.data?.inv===root)ids.add(id);
       else if(!r||r.deleted)throw Error('يوجد سند محذوف لا يمكن التحقق من ارتباطه؛ راجعه أولاً');
     }
-    if(!ids.size)return null;
     if((db.invoices||[]).some(d=>d.returnOf===root)||(db.vouchers||[]).some(v=>v.fxSettlement?.invoiceId===root))throw Error('توجد مرتجعات أو تسويات صرف مرتبطة؛ يلزم تدقيق مستقل');
     for(const q of ['&kind=eq.invoices&data->>returnOf=eq.','&kind=eq.vouchers&data->fxSettlement->>invoiceId=eq.']){
       const rows=await http(prefix+q+encodeURIComponent(root));
       if(!Array.isArray(rows)||rows.length)throw Error('توجد مستندات مالية أخرى مرتبطة؛ يلزم تدقيق مستقل');
     }
+    if(!ids.size)return null;
     const keys=['invoices/'+root,...[...ids].sort().map(id=>'vouchers/'+id)],members=[];
     for(const key of keys){
       const [kind,id]=key.split('/'),remote=await fetchReviewRecord(company,kind,id);
@@ -1049,7 +1067,11 @@ const Cloud = (() => {
     if(st.cloudAcceptance)return toast('يوجد قرار مراجعة محفوظ؛ اضغط مزامنة لاستكماله قبل أي مراجعة جديدة',1);
     if(busy || window.__savingDocument || window.__tabInactive) return toast('انتظر انتهاء الحفظ أو المزامنة',1);
     loadConflictReview().then(async x=>{
-      const group=await loadSaleGroup(x);
+      let group=null,blocked='';
+      try{
+        if(specialConflictReview(x,db,st.owner))throw Error('تحتاج هذه العملية إلى مراجعة محاسبية خاصة لجميع المستندات المرتبطة');
+        group=await loadSaleGroup(x);
+      }catch(e){blocked=e.message||'تعذّر التحقق من جميع المستندات المرتبطة';}
       if(!conflictStillCurrent(x)) throw new Error('تغيّرت العملية أثناء المراجعة');
       const dlg=document.createElement('dialog');dlg.style.cssText='max-width:min(760px,94vw);max-height:85vh;overflow:auto';
       const h=document.createElement('h3');h.textContent='مراجعة تعارض المستند';
@@ -1077,8 +1099,13 @@ const Cloud = (() => {
         try { if(group)await resolveSaleGroup(x,group,false);else await approveReviewedConflict(x);dlg.close();await sync(true); }
         catch(e){approve.disabled=false;toast(e.message,1);}
       };
-      dlg.append(close,approve);
-      if(st.owner&&(group||isolatedCloudChoice(x,db))){
+      dlg.append(close);
+      if(blocked){
+        const warning=document.createElement('p');warning.textContent=blocked+' — لا تُستبدل أي بيانات. نزّل العمليات المعلّقة للاحتفاظ بها.';warning.style.cssText='color:#92400e;background:#fff7ed;padding:8px';
+        const rescue=document.createElement('button');rescue.type='button';rescue.className='btn';rescue.textContent='تنزيل العمليات المعلّقة';rescue.onclick=exportPending;
+        dlg.append(warning,rescue);
+      }else dlg.append(approve);
+      if(!blocked&&st.owner&&(group||isolatedCloudChoice(x,db))){
         const accept=document.createElement('button');accept.type='button';accept.className='btn';accept.textContent=group?'قبول نسخة السحابة للمجموعة':x.remote.deleted?'قبول الحذف من السحابة':'قبول نسخة السحابة';
         accept.onclick=async()=>{
           if(!confirm('سيتم حفظ نسخة إنقاذ من تعديلاتك واعتماد نسخة السحابة للمستندات المعروضة فقط. هل تريد المتابعة؟'))return;
