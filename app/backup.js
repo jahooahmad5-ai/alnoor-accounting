@@ -126,6 +126,8 @@ function backupReplacementAllowed() {
 async function restoreLedger(d, source) {
   // Files and local snapshots may never replace a linked company's ledger.
   if (window.Cloud && Cloud.info().company) {
+    const ci=Cloud.info();
+    if(ci.pending||ci.busy||ci.reviewPending||ci.recoveryPending) return backupReplacementAllowed();
     toast('الاستعادة والمسح من الملفات موقوفان مؤقتاً — اختر نسخة موثوقة من الخادم',1);
     return false;
   }
