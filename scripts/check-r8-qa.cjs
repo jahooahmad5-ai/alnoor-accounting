@@ -6,14 +6,14 @@ const path=require('node:path');
 const vm=require('node:vm');
 const out=path.join(__dirname,'..','dist-qa');
 const manifest=JSON.parse(fs.readFileSync(path.join(out,'qa-build.json'),'utf8'));
-assert.equal(manifest.revision,'ALN022-R8');
+assert.equal(manifest.revision,'ALN022-R8.1');
 assert.equal(manifest.worker,'alnoor-qa-uyyrbeyq');
 assert.equal(manifest.qa_api,'https://uyyrbeyqbasxtctedgvd.supabase.co');
 assert.ok(!fs.existsSync(path.join(out,'tests')));
 assert.ok(!fs.readdirSync(out).some(f=>f.endsWith('.sql')));
 const html=fs.readFileSync(path.join(out,'index.html'),'utf8');
-assert.match(html,/qa-r8/);
-assert.match(html,/نسخة اختبار R8 فقط/);
+assert.match(html,/qa-r8\.1/);
+assert.match(html,/نسخة اختبار R8.1 فقط/);
 assert.match(html,/Content-Security-Policy/);
 const sw=fs.readFileSync(path.join(out,'sw.js'),'utf8');
 const printSw=fs.readFileSync(path.join(out,'print/sw.js'),'utf8');
@@ -45,7 +45,7 @@ async function testWorker(source, scope, expected, old, routes, required) {
   }
 }
 async function run(){
- await testWorker(sw,'/','daftar-qa-aln022-r8','daftar-qa-aln015-r7',
+ await testWorker(sw,'/','daftar-qa-aln022-r8.1','daftar-qa-aln022-r8',
  [['/','/'],['/index.html','/'],['/index.html?x=1','/'],['/print/','/print/'],['/print/index.html','/print/'],['/print/?x=1','/print/'],['/unknown',null]],
  ['print/','print/sw.js','print/manifest.json','print/icon.svg','print/icon-192.png','print/icon-512.png']);
  await testWorker(printSw,'/print/','quickprint-v-qa-aln022-r8','quickprint-v-qa-aln015-r7',
