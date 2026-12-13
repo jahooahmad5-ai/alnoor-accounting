@@ -1,0 +1,17 @@
+name: Commercial release rehearsal (NO deployment)
+on:
+  push:
+    branches:
+      - release/r8-6-3-commercial-rehearsal
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/build-commercial-rehearsal.cjs

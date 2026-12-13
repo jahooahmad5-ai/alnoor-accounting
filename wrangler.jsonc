@@ -8,6 +8,6 @@
     "html_handling": "auto-trailing-slash"
   },
   "build": {
-    "command": "node scripts/build-qa.cjs"
+    "command": "node -e \"throw Error('REHEARSAL ONLY: deployment is forbidden')\""
   }
 }
