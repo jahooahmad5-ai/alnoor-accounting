@@ -3,15 +3,16 @@
 // Never use the production endpoint. No customer data. No production writes.
 const assert = require('node:assert/strict');
 const {page,OWNER,REP} = require('./helpers');
+const {versionedMock} = require('./qa-mock');
 const mockUrl='https://aln004-qa.supabase.co';
 const repName='محمد';
 const kinds=['accounts','items','groups','invoices','vouchers','entries','transfers'];
 const copy=x=>JSON.parse(JSON.stringify(x));
 function sharedCloud(fixture) {
-  const rows=new Map(), attempts=new Map();
-  let stamp=Date.now()-1000;
+  const rows=new Map(), attempts=new Map(), versions=versionedMock();
   const key=r=>r.kind+'/'+r.id;
-  const put=r=>rows.set(key(r),{...copy(r),updated_at:new Date(++stamp).toISOString()});
+  const put=r=>{const s=versions.put(r);rows.set(key(s),s);};
+  const refresh=()=>{rows.clear();for(const s of versions.rows.values())rows.set(key(s),s);};
   for(const kind of kinds) for(const d of fixture[kind]) put({company_id:'c1',kind,id:d.id,data:d,deleted:false});
   for(const kind of ['settings','seq']) put({company_id:'c1',kind,id:'main',data:fixture[kind],deleted:false});
   const cloud={rows,attempts,loseAck:false,lost:0};
@@ -21,16 +22,28 @@ function sharedCloud(fixture) {
       const req=route.request(),u=new URL(req.url()),m=req.method();
       if(u.origin===new URL(p.url()).origin)return route.fallback();
       if(u.origin!==mockUrl)return route.abort();
+      if(u.pathname==='/rest/v1/rpc/save_records_if_current' && m==='POST') {
+        const b=JSON.parse(req.postData()||'{}');
+        assert.equal(b.p_company,'c1');
+        for(const r of b.p_records)attempts.set(key(r),(attempts.get(key(r))||0)+1);
+        const result=versions.save(b.p_company,b.p_records);
+        refresh();
+        if(cloud.loseAck && result.body.status==='saved' && b.p_records.some(r=>r.kind==='invoices')) {
+          cloud.lost++;return route.abort('failed');
+        }
+        return route.fulfill({status:result.statusCode,contentType:'application/json',body:JSON.stringify(result.body)});
+      }
       if(u.pathname==='/rest/v1/records' && m==='POST'){
         const data=JSON.parse(req.postData()||'[]');
         assert.ok(data.every(r=>r.company_id==='c1'));
+        assert.ok(data.every(r=>!['invoices','vouchers'].includes(r.kind)),'financial writes bypassed versioned RPC');
         for(const r of data){attempts.set(key(r),(attempts.get(key(r))||0)+1);put(r);}
         if(cloud.loseAck && data.some(r=>r.kind==='invoices')){cloud.lost++;return route.abort('failed');}
         return route.fulfill({status:201,body:''});
       }
       if(u.pathname==='/rest/v1/records' && m==='GET' && !u.searchParams.has('updated_by')){
         const since=u.searchParams.get('updated_at');
-        const result=[...rows.values()].filter(r=>!since||r.updated_at>since.slice(3))
+        const result=[...rows.values()].filter(r=>(!since||r.updated_at>since.slice(3))&&(!u.searchParams.has('kind')||r.kind===u.searchParams.get('kind').slice(3))&&(!u.searchParams.has('id')||r.id===u.searchParams.get('id').slice(3)))
           .sort((a,b)=>a.updated_at.localeCompare(b.updated_at)||a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
         assert.ok(result.length<1000,'fixture intentionally fits one page');
         return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(result)});
@@ -40,7 +53,7 @@ function sharedCloud(fixture) {
   };
   return cloud;
 }
-async function pair(base,fn){
+async function pair(base,fn,roles=[OWNER,REP]){
   const seedPage=await page(base,{cloud:{...OWNER,url:mockUrl,key:'synthetic-key'},device:{serviceWorkers:'block'}});
   let fixture;
   try{
@@ -54,7 +67,7 @@ async function pair(base,fn){
   }finally{await seedPage.context().close();}
   const cloud=sharedCloud(fixture), opened=[];
   try{
-    for(const role of [OWNER,REP]){
+    for(const role of roles){
       const p=await page(base,{cloud:{...role,url:mockUrl,key:'synthetic-key',fullPull1:1,fullPull2:1},ls:{
         'daftar-db-v1':JSON.stringify(fixture),'daftar_rep_name':repName
       }});
@@ -62,6 +75,8 @@ async function pair(base,fn){
       await p.waitForFunction(()=>booted&&window.Cloud&&Cloud.info().linked&&db.items.some(i=>i.id==='qa_item'));
       assert.equal(await p.evaluate(()=>Store.info().idb),true);
       assert.equal(await p.evaluate(()=>isSeller()),role===REP);
+      await p.waitForFunction(()=>!Cloud.info().busy);
+      await p.evaluate(()=>Cloud.sync(true));
       await p.waitForFunction(()=>!Cloud.info().busy);
     }
     await fn(opened[0],opened[1],cloud);
@@ -186,5 +201,61 @@ module.exports=[
       assert.deepEqual(await financial(rep),result);
       assert.equal([...cloud.rows.values()].filter(r=>r.kind==='invoices'&&!r.deleted).length,2);
     })
+  },
+  {
+    name:'ALN-015: stale offline update cannot resurrect a deleted invoice; pending edit survives reload',
+    fn:base=>pair(base,async(a,b,cloud)=>{
+      const id=await saveSynthetic(a,'qa_deleted_conflict',1);
+      await settle(a);await settle(b);
+      assert.equal((await financial(b)).inv.length,1);
+      await b.context().setOffline(true);
+      await b.evaluate(async id=>{
+        db.invoices.find(x=>x.id===id).lines[0].qty=2;
+        if(!await saveConfirmed())throw Error('offline edit failed');
+      },id);
+      await a.evaluate(async id=>{
+        db.invoices=db.invoices.filter(x=>x.id!==id);
+        if(!await saveConfirmed())throw Error('delete failed');
+      },id);
+      await settle(a);
+      assert.equal(cloud.rows.get('invoices/'+id).deleted,true);
+      await b.context().setOffline(false);await sync(b);
+      assert.equal(cloud.rows.get('invoices/'+id).deleted,true);
+      assert.ok(await pending(b)>0);
+      assert.equal(await b.evaluate(id=>db.invoices.find(x=>x.id===id).lines[0].qty,id),2);
+      await b.waitForSelector('#documentConflictBar');
+      await b.context().setOffline(true);await b.reload({timeout:15000});
+      await b.waitForFunction(()=>window.Cloud&&booted);
+      assert.equal(await b.evaluate(id=>db.invoices.find(x=>x.id===id).lines[0].qty,id),2);
+      assert.ok(await pending(b)>0);
+      assert.equal(await b.evaluate(()=>JSON.parse(localStorage.getItem('daftar-cloud-v1')).docConflict.id),id);
+    },[OWNER,OWNER])
+  },
+  {
+    name:'ALN-015: stale receipt rolls back linked invoice edit as one batch',
+    fn:base=>pair(base,async(a,b,cloud)=>{
+      const id=await saveSynthetic(a,'qa_atomic_inv',1);
+      await a.evaluate(async id=>{
+        db.vouchers.push({id:'qa_atomic_receipt',type:'receipt',no:1,date:today(),created:Date.now(),acc:'qa_customer',cashAcc:'cash',amount:5,cur:'base',inv:id});
+        if(!await saveConfirmed())throw Error('receipt save failed');
+      },id);
+      await settle(a);await settle(b);
+      await b.context().setOffline(true);
+      await b.evaluate(async id=>{
+        db.invoices.find(x=>x.id===id).lines[0].qty=3;
+        db.vouchers.find(x=>x.id==='qa_atomic_receipt').amount=7;
+        if(!await saveConfirmed())throw Error('offline paired edit failed');
+      },id);
+      await a.evaluate(async()=>{
+        db.vouchers.find(x=>x.id==='qa_atomic_receipt').amount=6;
+        if(!await saveConfirmed())throw Error('receipt edit failed');
+      });
+      await settle(a);
+      await b.context().setOffline(false);await sync(b);
+      assert.equal(cloud.rows.get('invoices/'+id).data.lines[0].qty,1);
+      assert.equal(cloud.rows.get('vouchers/qa_atomic_receipt').data.amount,6);
+      assert.ok(await pending(b)>=2);
+      await b.waitForSelector('#documentConflictBar');
+    },[OWNER,OWNER])
   }
 ];
