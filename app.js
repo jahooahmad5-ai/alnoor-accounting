@@ -685,6 +685,51 @@ function periodCloseReadiness(through, cloudInfo, online) {
     estimated:snapshot.estimated,issues:snapshot.issues,inventoryReview:snapshot.inventoryReview,
     counts:snapshot.counts,notice:'تدقيق أولي فقط؛ الإقفال النهائي غير مفعّل حتى حماية كل المدخلات التاريخية والتأكد من الأجهزة الأخرى.'};
 }
+// ALN-027: build a read-only proposal for a separately authorized historical
+// cost migration. Never treat a guessed cost as an actual posted cost.
+function historicalCostReview(through) {
+  const snapshot=periodLedgerSnapshot(through);
+  const old=db,cached=_eng,accCached=_acc;
+  try {
+    const source=clone(db), moves=engine().moves;
+    const byId=new Map();
+    for(const m of moves)if(m.ref){if(!byId.has(m.ref))byId.set(m.ref,[]);byId.get(m.ref).push(m);}
+    const candidates=[],blocked=[],already=[];
+    for(const d of source.invoices.filter(d=>d.date<=through&&['sale','saleReturn','purchaseReturn'].includes(d.type))){
+      if(validCostPosting(d)){already.push(d.id);continue;}
+      if(d.costPosting||d.returnOf||d.type!=='sale'||source.invoices.some(x=>x.returnOf===d.id)||source.vouchers.some(v=>validFxSettlement(v)?.invoiceId===d.id)){
+        blocked.push({id:d.id,reason:'مستند خاص أو مرتبط يحتاج مراجعة منفصلة'});continue;
+      }
+      const m=(byId.get(d.id)||[]).filter(x=>x.kind===d.type);
+      if(!d.lines.length||m.length!==d.lines.length||m.some((x,i)=>x.item!==d.lines[i].item||x.est||!(num(d.lines[i].qty)>0)||!Number.isFinite(x.cost)||x.cost<0)){
+        blocked.push({id:d.id,reason:'تكلفة تقديرية أو غير مؤكدة'});continue;
+      }
+      candidates.push({id:d.id,date:d.date,posting:{version:1,key:costPostingKey(d),costs:m.map(x=>x.cost)}});
+    }
+    const proposed=clone(source),postings=new Map(candidates.map(x=>[x.id,x.posting]));
+    for(const d of proposed.invoices)if(postings.has(d.id))d.costPosting=postings.get(d.id);
+    // Compare every financial journal line, stock valuation, and movement.
+    // The marker frozenCost is informational; everything financial must match.
+    const normalized=d=>{
+      db=d;_eng=null;_acc=null;
+      const e=engine();
+      return {entries:e.entries.map(x=>({id:x.id,date:x.date,lines:x.lines})),stock:e.stock,
+        moves:e.moves.map(({frozenCost,...m})=>m)};
+    };
+    const before=normalized(source),after=normalized(proposed);
+    const equal=(a,b)=>{
+      if(typeof a==='number'&&typeof b==='number')return Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-8;
+      if(a===b)return true;
+      if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+      const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
+      return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&equal(a[k],b[k]));
+    };
+    const differences=['entries','stock','moves'].filter(k=>!equal(before[k],after[k]));
+    return {through,candidates,blocked,already,issues:snapshot.issues,estimated:snapshot.estimated,differences,
+      financiallyEquivalent:differences.length===0,canApply:false,
+      notice:'مقترح للقراءة فقط. لا تُثبّت تكلفة تاريخية تلقائياً ولا تُعدّ التكلفة التقديرية مؤكدة.'};
+  }finally{db=old;_eng=cached;_acc=accCached;}
+}
 function comparePeriodArchive(previous) {
   const arrays=['accounts','entries','moves','balance','estimated','issues'];
   if(!previous || previous.format!=='alnoor-period-ledger-v1' ||
