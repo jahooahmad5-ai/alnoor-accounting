@@ -11,12 +11,14 @@ const factor={id:factorId,status:'verified',factor_type:'totp'};
 const session={access_token:'one',refresh_token:'r',user:{id:'qa',factors:[factor]}};
 const upgraded={access_token:'two',refresh_token:'r2',user:{id:'qa'}};
 function setup(options={}){
- let calls=[],active=true;
- const client=create({alive:()=>active,claims:t=>t==='two'?{aal:'aal2',sub:'qa'}:{aal:'aal1',sub:'qa'},
+ let calls=[],active=true,attempt=0;
+ const client=create({newFactorName:()=> 'Alnoor-test-'+(++attempt),alive:()=>active,claims:t=>t==='two'?{aal:'aal2',sub:'qa'}:{aal:'aal1',sub:'qa'},
  ask:async()=>options.cancel?null:{factorId,code:options.code||'123456'},
  call:async(s,path,method,body)=>{calls.push({path,body,token:s.access_token});if(options.scopeChange)active=false;
  if(path==='/user'){if(options.userError)throw Error('network unavailable');return options.user||{id:'qa',factors:[factor]};}
- if(path==='/factors')return {id:factorId,totp:{secret:'ABCDEFGHIJKLMNOP'}};
+ if(path==='/factors'){
+ if(options.usedNames){if(options.usedNames.includes(body.friendly_name))throw Error('duplicate factor friendly name');options.usedNames.push(body.friendly_name);}
+ return {id:factorId,totp:{secret:'ABCDEFGHIJKLMNOP'}};}
  if(path.endsWith('/challenge'))return {id:challengeId};
  if(path.endsWith('/verify')){if(options.wrongCode)throw Error('wrong OTP');return options.response||upgraded;}
  throw Error('unexpected path');}});
@@ -38,4 +40,7 @@ module.exports=[
 {name:'MFA: contradictory token and authoritative factors require fresh login',fn:async()=>{const {client,calls}=setup({user:{id:'qa'}});await assert.rejects(client.stepUp(session));assert.equal(calls.length,1);}},
 {name:'MFA: unverified factor does not require OTP',fn:async()=>{const {client,calls}=setup({user:{id:'qa',factors:[{...factor,status:'unverified'}]}});assert.equal((await client.stepUp({...session,user:{id:'qa'}})).access_token,'one');assert.equal(calls.length,1);}},
 {name:'MFA: unsupported verified factor fails closed',fn:async()=>{const {client,calls}=setup({user:{id:'qa',factors:[{...factor,factor_type:'phone'}]}});await assert.rejects(client.stepUp({...session,user:{id:'qa'}}));assert.equal(calls.length,1);}},
+{name:'MFA retry: abandoned unnamed enrollment does not collide',fn:async()=>{const usedNames=[''];const {client,calls}=setup({user:{id:'qa',factors:[{...factor,status:'unverified'}]},usedNames});const s={...session,user:{id:'qa'}};assert.equal((await client.enroll(s)).access_token,'two');assert.equal(calls[1].body.friendly_name,'Alnoor-test-1');assert.equal(usedNames.length,2);}},
+{name:'MFA retry: cancelled enrollment can restart without removing factors',fn:async()=>{const usedNames=[''];const {client,calls}=setup({user:{id:'qa',factors:[{...factor,status:'unverified'}]},cancel:true,usedNames});const s={...session,user:{id:'qa'}};await assert.rejects(client.enroll(s));await assert.rejects(client.enroll(s));assert.equal(usedNames.join(','),',Alnoor-test-1,Alnoor-test-2');assert.equal(calls.map(x=>x.path).join(','),'/user,/factors,/user,/factors');}},
+{name:'MFA retry: verified factor is challenged instead of replaced',fn:async()=>{const {client,calls}=setup();assert.equal((await client.enroll(session)).access_token,'two');assert.equal(calls.some(x=>x.path==='/factors'),false);}},
 ];

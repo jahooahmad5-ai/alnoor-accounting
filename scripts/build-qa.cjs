@@ -37,9 +37,9 @@ const head = '<head>';
 const boot = '<script>Store.start(';
 if (html.split(head).length !== 2 || html.split(boot).length !== 2) throw new Error('Unexpected HTML bootstrap');
 html = html.replace(head,head+'\n<meta http-equiv="Content-Security-Policy" content="'+policy+'">\n<meta name="robots" content="noindex,nofollow">');
-html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار R8.5 فقط — بيانات وهمية</div>');
+html = html.replace('<body>','<body>\n<div role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#facc15;color:#111;text-align:center;font-size:12px;pointer-events:none">نسخة اختبار R8.5.1 فقط — بيانات وهمية</div>');
 html = html.replace(boot,'<script>if(location.origin!=='+JSON.stringify(origin)+'||window.DAFTAR_CLOUD?.url!=='+JSON.stringify(api)+'){document.body.textContent="نسخة اختبار: تم إيقاف التشغيل بسبب عنوان غير معتمد";}else Store.start(');
-html=html.replaceAll('?v=7.66','?v=7.66-qa-r8.5');
+html=html.replaceAll('?v=7.67','?v=7.67-qa-r8.5.1');
 
  // QA hosting redirects index.html to its canonical directory. Never precache that redirect.
 function qaOfflineWorker(source, cacheFrom, cacheTo, paths) {
@@ -50,7 +50,7 @@ function qaOfflineWorker(source, cacheFrom, cacheTo, paths) {
  const fallback = "return caches.open(CACHE).then(async c => { const r = await c.match(req, { ignoreSearch: true }); if (r && !r.redirected) return r; const path = new URL(req.url).pathname; if (req.mode === 'navigate' && "+JSON.stringify(paths)+".includes(path)) { const home = await c.match('./'); if (home && !home.redirected) return home; } });";
  return source.replace(cacheFrom,cacheTo).replace(oldFiles,"'./',").replace(oldFallback,fallback);
 }
-let sw=qaOfflineWorker(read('sw.js'),"const CACHE = 'daftar-v212';","const CACHE = 'daftar-qa-aln022-r8.5';",['/','/index.html']);
+let sw=qaOfflineWorker(read('sw.js'),"const CACHE = 'daftar-v213';","const CACHE = 'daftar-qa-aln022-r8.5.1';",['/','/index.html']);
 // Make quick print available from the main worker even before its own worker is installed.
 const printPrecache = ['print/','print/sw.js','print/manifest.json','print/icon.svg','print/icon-192.png','print/icon-512.png'];
 const mainPrecacheAnchor = "const FILES = ['./',";
@@ -77,5 +77,5 @@ fs.writeFileSync(path.join(out,'sw.js'),sw);
 fs.writeFileSync(path.join(out,'print/sw.js'),printSw);
 fs.writeFileSync(path.join(out,'print/index.html'),printHtml);
 fs.writeFileSync(path.join(out,'_headers'),"/*\n  Content-Security-Policy: "+policy+"\n  X-Robots-Tag: noindex, nofollow\n");
-fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN022-R8.5',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
+fs.writeFileSync(path.join(out,'qa-build.json'),JSON.stringify({revision:'ALN022-R8.5.1',worker,qa_origin:origin,qa_api:api,purpose:'synthetic data only; no production'},null,2));
 console.log('QA static build ready: '+(files.length+2)+' files, target '+worker);

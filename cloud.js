@@ -112,6 +112,8 @@ const Cloud = (() => {
   function translate(m) {
     const t = String(m);
     if (/ALNOOR_MFA_REQUIRED/i.test(t)) return 'يتطلب الحساب رمز التحقق بخطوتين — افتح الإعدادات واضغط حماية تسجيل الدخول';
+    if (/factor.*friendly name|factor.*already exists/i.test(t)) return 'يوجد إعداد مصادقة سابق — حدّث البرنامج ثم أعد محاولة التفعيل';
+    if (/too many.*factor|maximum.*factor|factor.*limit/i.test(t)) return 'بلغ الحساب الحد الأقصى لإعدادات المصادقة — تواصل مع المسؤول لمراجعة الإعدادات غير المكتملة';
     if (/Invalid login credentials/i.test(t)) return 'الإيميل أو كلمة السر غير صحيحة';
     if (/Email not confirmed/i.test(t)) return 'لم يتم تأكيد الإيميل بعد — افتح رسالة التأكيد في بريدك';
     if (/already registered/i.test(t)) return 'هذا الإيميل مسجّل مسبقاً — استخدم «دخول»';
@@ -158,7 +160,7 @@ const Cloud = (() => {
 
 
   /* ---------- MFA: opt-in manager TOTP, verified by Supabase Auth ---------- */
-  function createMfaClient({call,ask,alive,claims}) {
+  function createMfaClient({call,ask,alive,claims,newFactorName=()=> 'Alnoor-'+crypto.randomUUID()}) {
   const validId=id=>typeof id==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
   const check=()=>{if(!alive())throw Error('تغيّرت جلسة الدخول — أُلغيت العملية');};
   const request=async(s,path,method='GET',body)=>{check();const result=await call(s,path,method,body);check();return result;};
@@ -206,7 +208,11 @@ const Cloud = (() => {
   async function enroll(s){
     validate(s);const user=await getUser(s);s={...s,user};
     if(verified(user).length)return stepUp(s);
-    const f=await request(s,'/factors','POST',{factor_type:'totp',issuer:'Alnoor Accounting'});
+    // Each explicit setup attempt has its own nonempty name. Auth reserves names
+    // even for abandoned unverified factors; never remove a factor to retry.
+    const friendly_name=newFactorName();
+    if(typeof friendly_name!=='string'||!/^Alnoor-[a-zA-Z0-9-]{1,60}$/.test(friendly_name))throw Error('تعذّر إنشاء اسم المصادقة');
+    const f=await request(s,'/factors','POST',{factor_type:'totp',issuer:'Alnoor Accounting',friendly_name});
     const secret=f?.totp?.secret;
     if(!validId(f?.id)||typeof secret!=='string'||!/^[A-Z2-7=]{16,128}$/i.test(secret))throw Error('تعذّر إنشاء مفتاح تطبيق المصادقة');
     // Never delete a factor automatically after an uncertain verification response.
