@@ -309,7 +309,7 @@ function negItems() {
   }).filter(x => x.qty > 0);
 }
 V.items = (id, q, view) => {
-  const st = engine().stock;
+  const st = engine().stock, valuation=inventoryBookReview();
   const gf = q.g || '';
   // المواد المهملة: ما بتطلع بقائمة المواد (ولا بالبحث بالفاتورة) — بتنشاف من «🙈 المواد المهملة»
   const showHid = q.h === '1', nHid = db.items.filter(i => i.hidden).length;
@@ -318,7 +318,7 @@ V.items = (id, q, view) => {
   else if (gf) { const ids = new Set(grpDesc(gf)); list = list.filter(i => ids.has(i.group)); }
   let tv = 0;
   const rows = list.map(i => {
-    const s = st[i.id] || { qty: num(i.openQty), avg: num(i.openCost) }, v = s.qty * s.avg; tv += v;
+    const s = st[i.id] || { qty: num(i.openQty), avg: num(i.openCost) }, v = valuation.byItem[i.id]||0; tv += v;
     const low = num(i.minQty) > 0 && s.qty <= num(i.minQty);
     const bcs = i.barcodes || [], gp = i.group && grp(i.group) ? grpPath(i.group) : '';
     return `<tr data-name="${esc(normAr(itemCodes(i).join(' ') + ' ' + i.name + ' ' + gp))}"><td class="n"><label class="sel-ck"><input type="checkbox" data-sel="${i.id}"><span>${esc(i.code)}</span></label></td><td><div class="it-cell">${itAvHtml(i, 'it-av')}<div><span class="it-name" data-act="edit" data-id="${i.id}">${esc(i.name)} <button type="button" class="mini it-ed" data-act="edit" data-id="${i.id}" aria-label="تعديل">✏️</button></span>${gp ? `<br><small class="muted">📂 ${esc(gp)}</small>` : ''}${bcs.length ? `<br><small class="muted">▮▯▮ ${bcs.length === 1 ? esc(bcs[0]) : bcs.length + ' باركود'}</small>` : ''}</div></div></td><td>${esc(i.unit || '')}</td>
@@ -331,8 +331,8 @@ V.items = (id, q, view) => {
     <div class="card"><div class="filters" style="margin-bottom:10px"><select id="gf" style="flex:1;min-width:160px">${optsHtml(gOpts, gf)}</select>
     <input class="search" id="q" placeholder="🔎 بحث بالاسم أو الرمز أو الباركود" style="flex:2;min-width:180px"></div>
     ${showHid ? '<p class="muted" style="margin-top:0">هذه المواد لا تظهر في قائمة المواد ولا في البحث داخل الفاتورة (بالباركود فقط)، وتبقى حساباتها القديمة كما هي.</p>' : ''}
-    ${table([`<label class="sel-ck"><input type="checkbox" id="selAll"><span>الرمز</span></label>`, 'المادة', 'الوحدة', 'الكمية', 'متوسط الكلفة', 'قيمة المخزون', 'سعر المبيع', 'سعر المستهلك', ''], rows,
-      `<tr><td colspan="5">إجمالي قيمة المخزون (${list.length} مادة)</td><td class="n">${fmt(tv)}</td><td colspan="3"></td></tr>`)}</div>
+    ${table([`<label class="sel-ck"><input type="checkbox" id="selAll"><span>الرمز</span></label>`, 'المادة', 'الوحدة', 'الكمية', 'متوسط الكلفة', 'القيمة الدفترية للمخزون', 'سعر المبيع', 'سعر المستهلك', ''], rows,
+      `<tr><td colspan="5">إجمالي القيمة الدفترية للمخزون (${list.length} مادة)</td><td class="n">${fmt(tv)}</td><td colspan="3"></td></tr>`)}</div>
     <div class="sel-bar" id="selBar" hidden><b id="selN"></b>
       ${showHid ? '<button class="btn" data-act="selUnhide">↩️ رجّعهن</button>' : '<button class="btn" data-act="selHide">🙈 إهمال</button>'}
       <button class="btn red" data-act="selDel">🗑 حذف</button><button class="btn" data-act="selNone">✕</button></div>`;
