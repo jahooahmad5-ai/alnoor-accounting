@@ -31,6 +31,7 @@ const balWord = (a, v) => (!v ? '' : (v > 0) === (a.type === 'asset' || a.type =
 V.voucher = (id, q, view) => {
   const orig = id === 'new' ? null : db.vouchers.find(x => x.id === id);
   if (id !== 'new' && !orig) return go('#/vouchers');
+  const editBaseline=orig?financialEditSnapshot('vouchers',id):null;
   let type = orig ? orig.type : q.type === 'payment' ? 'payment' : 'receipt';
   // «💵 دفعة من زبون»: نفس الصفحة بس للزباين وقبض بس
   const custMode = q.mode === 'cust' && type === 'receipt', mq = custMode ? '&mode=cust' : '';
@@ -111,6 +112,7 @@ V.voucher = (id, q, view) => {
   const sendWa = d => (isSeller() ? repWaAsk('vouchers', d) : waSendDoc('vouchers', d));
   const doSave = async (andWa, target) => {
     if (!canSaveDocument()) return;
+    if(orig && !financialEditCurrent('vouchers',id,editBaseline)) return;
     const amount = r2(num(v.amount)), R = num(v.rate);
     if (!accId) { toast('اختر الحساب', 1); return pick(); }
     if (amount <= 0) return toast('أدخل مبلغاً صحيحاً', 1);
@@ -159,7 +161,7 @@ V.voucher = (id, q, view) => {
     calc: () => { $('[name=amount]', view).focus(); if (window.Calc) Calc.toggle(); },
     share: () => (orig ? voucherPrintAsk(orig) : toast('احفظ السند أولاً', 1)),
     another: () => go('#/voucher/new?type=' + type + mq),
-    del: async () => { if (!canSaveDocument()) return; if (validFxSettlement(orig)) return toast('لا يمكن حذف تسوية صرف مثبتة؛ استخدم قيداً تصحيحياً',1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/vouchers'); },
+    del: async () => { if (!canSaveDocument()) return; if (!financialEditCurrent('vouchers',id,editBaseline)) return; if (validFxSettlement(orig)) return toast('لا يمكن حذف تسوية صرف مثبتة؛ استخدم قيداً تصحيحياً',1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== orig.id); if (!(await saveConfirmed())) return; toast('تم الحذف'); leaveGuard = null; go('#/vouchers'); },
     settle: () => settleDebt(accId),
     openMv: k => { const [src, ref] = k.split(':'); if (src === 'invoice') go('#/invoice/' + ref); else if (src === 'voucher' && ref !== (orig && orig.id)) go('#/voucher/' + ref); },
   });
@@ -187,6 +189,7 @@ V.voucher = (id, q, view) => {
 
 /* ------------------------- السندات ------------------------- */
 function voucherForm(v, type, preAcc, back) {
+  const editId=v?.id,editBaseline=v?financialEditSnapshot('vouchers',editId):null;
   type = v ? v.type : type;
   const isR = type === 'receipt';
   const others = postable().filter(a => !isUnder(a.id, 'cashGroup') && a.id !== 'inventory' && (!isWalkin(a.id) || (v && v.acc === a.id)));
@@ -206,6 +209,7 @@ function voucherForm(v, type, preAcc, back) {
     extra: v ? `<button type="button" class="btn wa" id="vWa">🟢 واتساب</button>${navigator.bluetooth ? '<button type="button" class="btn" id="vBt">🔵 بلوتوث</button>' : ''}<button type="button" class="btn" id="vRc">🧾 إيصال</button><button type="button" class="btn" id="vPrint">🖨 طباعة</button><button type="button" class="btn red" id="vDel">حذف</button>` : '',
     onSave: async d => {
       if (!canSaveDocument()) return false;
+      if(v && !financialEditCurrent('vouchers',editId,editBaseline)) return false;
       const amount = r2(num(d.amount)), R = num(d.rate);
       if (amount <= 0) { toast('أدخل مبلغاً صحيحاً', 1); return false; }
       if (!d.acc) { toast('اختر الحساب', 1); return false; }
@@ -228,7 +232,7 @@ function voucherForm(v, type, preAcc, back) {
   };
   f.oninput = f.onchange = upd; upd(); amountOldHint(f);
   if (v) {
-    $('#vDel').onclick = async () => { if (!canSaveDocument()) return; if (isSeller()) return toast('🔒 الحذف غير متاح في وضع البائع', 1); if (validFxSettlement(v)) return toast('لا يمكن حذف تسوية صرف مثبتة',1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== v.id); if (!(await saveConfirmed())) return; $('#dlg').close(); route(); };
+    $('#vDel').onclick = async () => { if (!canSaveDocument()) return; if (!financialEditCurrent('vouchers',editId,editBaseline)) return; if (isSeller()) return toast('🔒 الحذف غير متاح في وضع البائع', 1); if (validFxSettlement(v)) return toast('لا يمكن حذف تسوية صرف مثبتة',1); if (!confirm('حذف السند؟')) return; db.vouchers = db.vouchers.filter(x => x.id !== v.id); if (!(await saveConfirmed())) return; $('#dlg').close(); route(); };
     $('#vPrint').onclick = () => { $('#dlg').close(); printDoc(voucherHtml(v)); };
     const bt = $('#vBt'); if (bt) bt.onclick = () => { $('#dlg').close(); Receipt.printDirect(v); };
     $('#vRc').onclick = () => { $('#dlg').close(); Receipt.open(v); };
