@@ -79,9 +79,22 @@ module.exports = [
         await p.evaluate(()=>{window.confirm=()=>true;window.prompt=()=> 'لا';});
         await p.click('[data-act=reset]');
         assert.deepStrictEqual(await snapshot(),before);
-        await p.evaluate(()=>{window.prompt=()=> 'مسح';});
+        // Capture the real warning even if a concurrent sync toast replaces it.
+        await p.evaluate(()=>{
+          window.prompt=()=> 'مسح';
+          window.__qaResetWarnings=[];
+          const el=document.getElementById('toast');
+          const observe=new MutationObserver(records=>{
+            for(const r of records){
+              if(r.type==='characterData'&&r.oldValue)window.__qaResetWarnings.push(r.oldValue);
+              for(const n of r.removedNodes)window.__qaResetWarnings.push(n.textContent||'');
+            }
+            window.__qaResetWarnings.push(el.textContent);
+          });
+          observe.observe(el,{subtree:true,childList:true,characterData:true,characterDataOldValue:true});
+        });
         await p.click('[data-act=reset]');
-        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
+        await p.waitForFunction(()=>window.__qaResetWarnings.some(t=>t.includes('موقوفان مؤقتاً'))||document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
         assert.deepStrictEqual(await snapshot(),before);
         assert.strictEqual(p.cloud.pushed.length,0);
         assert.deepStrictEqual(p.errors,[]);

@@ -27,6 +27,8 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright@1.49.1
           npx playwright install --with-deps chromium
+      - name: فحص إقلاع الحزمة قبل المجموعة الكاملة
+        run: node tests/run.js release-startup
       - name: تشغيل الفحوصات
         run: node tests/run.js
 

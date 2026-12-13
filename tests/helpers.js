@@ -130,8 +130,23 @@ async function page(base, state = {}) {
   p.cloud = cloud;
   await p.goto(base + (state.hash || '#/'));
   await p.waitForFunction(() => window.Cloud && typeof route === 'function', null, { timeout: 15000 });
-  // Do not disconnect until the real built worker has verified its whole release.
-  await p.waitForFunction(()=>!!navigator.serviceWorker.controller,null,{timeout:15000});
+  // Many security/storage tests intentionally BLOCK service workers so that
+  // their fake API routes remain deterministic. Never wait for a controller
+  // that Playwright has explicitly forbidden. Offline tests still require it.
+  if(state.device?.serviceWorkers!=='block'){
+    try{
+      await p.waitForFunction(()=>!!navigator.serviceWorker.controller,null,{timeout:15000});
+    }catch(e){
+      const diag=await p.evaluate(async()=>{
+        const regs=await navigator.serviceWorker.getRegistrations();
+        return {controlled:!!navigator.serviceWorker.controller,
+          workers:regs.map(r=>({installing:r.installing?.state||null,waiting:r.waiting?.state||null,active:r.active?.state||null})),
+          cacheNames:await caches.keys()};
+      }).catch(()=>({unavailable:true}));
+      await ctx.close();
+      throw Error('Expected verified release controller; '+JSON.stringify(diag),{cause:e});
+    }
+  }
   await p.waitForTimeout(400);
   p.text = async sel => (await p.locator(sel || '#view').innerText()).replace(/\s+/g, ' ');
   p.go = async h => { await p.evaluate(x => { location.hash = x; }, h); await p.waitForTimeout(350); };
