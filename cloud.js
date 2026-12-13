@@ -199,6 +199,7 @@ const Cloud = (() => {
   /* ---------- رفع وتنزيل ---------- */
   async function push() {
     versionScope();
+    if(st.cloudAcceptance) await finishCloudAcceptance();
     if (expired()) return; // الاشتراك خلص: السيرفر رح يرفض — منخلّي التعديلات لحتى يتجدد
     if (window.Store && (await Store.flush()) === false) throw new Error('تعذّر تأكيد الحفظ على الجهاز — لم تُرفع التغييرات بعد');
     if (!saveSt()) throw new Error('تعذّر حفظ قائمة المزامنة على الجهاز');
@@ -830,7 +831,85 @@ const Cloud = (() => {
     }
     return true;
   }
+  // ALN-023 phase 1: a durable, replayable local decision for an isolated cash sale.
+  // Linked documents are deliberately excluded until group review is implemented.
+  function isolatedCloudChoice(x, ledger) {
+    if(x.kind!=='invoices')return false;
+    const local=x.local===undefined?null:JSON.parse(x.local),remote=x.remote.deleted?null:x.remote.data;
+    const plain=d=>!d||(d.type==='sale'&&d.pay==='cash'&&!d.returnOf&&!d.costPosting);
+    return !!(local||remote)&&plain(local)&&plain(remote)&&
+      !(ledger.vouchers||[]).some(v=>v.inv===x.id||v.fxSettlement?.invoiceId===x.id)&&
+      !(ledger.invoices||[]).some(d=>d.returnOf===x.id);
+  }
+  async function checkCloudChoice(x) {
+    if(!st.owner||!isolatedCloudChoice(x,db))throw Error('قبول نسخة السحابة لهذه العملية يحتاج مراجعة المستندات المرتبطة');
+    if(Object.keys(st.dirty).some(k=>financialKind(k.split('/')[0])&&k!==x.key&&!recs()[k]))
+      throw Error('يوجد حذف محلي آخر؛ يجب مراجعته قبل قبول نسخة السحابة');
+    const p='/rest/v1/records?company_id=eq.'+encodeURIComponent(x.company)+'&deleted=eq.false&select=id&limit=1';
+    for(const filter of ['&kind=eq.vouchers&data->>inv=eq.','&kind=eq.vouchers&data->fxSettlement->>invoiceId=eq.','&kind=eq.invoices&data->>returnOf=eq.']) {
+      const rows=await http(p+filter+encodeURIComponent(x.id));
+      if(!Array.isArray(rows)||rows.length)throw Error('يوجد مستند مرتبط؛ لا يمكن قبول نسخة منفردة');
+    }
+    const current=await loadConflictReview();
+    if(current.remote.updated_at!==x.remote.updated_at||current.local!==x.local||current.base!==x.base||!conflictStillCurrent(x))
+      throw Error('تغيّرت النسخة أثناء المراجعة — افتحها من جديد');
+  }
+  function acceptedCloudData(x) {
+    if(x.remote.deleted)return null;
+    const d=cleanDoc(x.kind,x.remote.data,x.id);
+    if(!d||d.stockOnly)throw Error('نسخة السحابة غير صالحة للمراجعة');
+    return d;
+  }
+  async function finishCloudAcceptance() {
+    const j=st.cloudAcceptance;
+    if(!j)return false;
+    if(j.company!==st.company||j.user!==st.session?.uid||!st.owner||j.kind!=='invoices')
+      throw Error('يوجد قرار مراجعة محفوظ لحساب آخر؛ لا يمكن مزامنة هذه العمليات');
+    const before=recs()[j.key]??null, after=j.data===null?null:JSON.stringify(j.data);
+    if(before!==j.before && before!==after)throw Error('تغيّر المستند بعد قرار المراجعة — نزّل نسخة إنقاذ وراجع المدير');
+    if(window.__tabInactive)throw Error('التبويب غير نشط');
+    const priorLock=window.__savingDocument;
+    window.__savingDocument=true;
+    try{
+      const staged=JSON.parse(JSON.stringify(db));
+      const arr=staged[j.kind],i=arr.findIndex(d=>d.id===j.id);
+      if(j.data===null){if(i>=0)arr.splice(i,1);}
+      else if(i>=0)arr[i]=j.data;else arr.push(j.data);
+      const raw=JSON.stringify(staged);
+      if(window.Store){if(!(await Store.write(raw)))throw Error('تعذّر حفظ نسخة السحابة على الجهاز');}
+      else localStorage.setItem(DBKEY,raw);
+      db=staged;_eng=null;_acc=null;snap=recs();
+      const oldDirty={...st.dirty},oldVersions={...versionScope()},oldConflict=st.docConflict,oldPull=st.lastPull,oldPrivate=st.privateRev,oldArchive=st.lastConflictArchive;
+      delete st.dirty[j.key];versionScope()[j.key]=j.revision;
+      st.docConflict=null;st.lastPull=null;st.privateRev=null;st.lastConflictArchive={company:j.company,key:j.archive};delete st.cloudAcceptance;
+      if(!saveSt()){
+        st.dirty=oldDirty;st.docVersions=oldVersions;st.docConflict=oldConflict;st.lastPull=oldPull;st.privateRev=oldPrivate;st.lastConflictArchive=oldArchive;st.cloudAcceptance=j;
+        throw Error('لم يُحفظ قرار المراجعة؛ ستُعاد المحاولة قبل رفع أي عملية');
+      }
+      return true;
+    }finally{window.__savingDocument=priorLock;}
+  }
+  async function acceptCloudConflict(x) {
+    if(busy||window.__savingDocument||window.__tabInactive||st.cloudAcceptance||!conflictStillCurrent(x))
+      throw Error('تغيّرت العملية أو بدأت مزامنة — أعد المراجعة');
+    busy=true;window.__savingDocument=true;
+    try{
+      await checkCloudChoice(x);
+      const data=acceptedCloudData(x);
+      const key='alnoor-conflict:'+x.company+':'+x.id+':'+Date.now();
+      const raw=JSON.stringify({...pendingExport(),reviewed:{kind:x.kind,id:x.id,remote:x.remote},decision:'accept-cloud'});
+      if(window.Store&&Store.info().idb){await Store.put(key,raw);if(await Store.get(key)!==raw)throw Error('لم يتم تأكيد حفظ نسخة الإنقاذ');}
+      else{localStorage.setItem(key,raw);if(localStorage.getItem(key)!==raw)throw Error('لم يتم تأكيد حفظ نسخة الإنقاذ');}
+      if(!conflictStillCurrent(x)||window.__tabInactive)throw Error('تغيّرت العملية أثناء حفظ نسخة الإنقاذ');
+      // Record the decision BEFORE replacing the ledger. A crash or failed metadata
+      // save cannot turn the reviewed remote version into a new unsent local edit.
+      st.cloudAcceptance={company:x.company,user:x.user,kind:x.kind,id:x.id,key:x.key,before:x.local??null,data,revision:x.remote.updated_at,archive:key};
+      if(!saveSt()){delete st.cloudAcceptance;throw Error('تعذّر حفظ قرار المراجعة');}
+      await finishCloudAcceptance();
+    }finally{window.__savingDocument=false;busy=false;pill();}
+  }
   function showConflictReview() {
+    if(st.cloudAcceptance)return toast('يوجد قرار مراجعة محفوظ؛ اضغط مزامنة لاستكماله قبل أي مراجعة جديدة',1);
     if(busy || window.__savingDocument || window.__tabInactive) return toast('انتظر انتهاء الحفظ أو المزامنة',1);
     loadConflictReview().then(x=>{
       if(!conflictStillCurrent(x)) throw new Error('تغيّرت العملية أثناء المراجعة');
@@ -850,7 +929,17 @@ const Cloud = (() => {
         try { await approveReviewedConflict(x);dlg.close();await sync(true); }
         catch(e){approve.disabled=false;toast(e.message,1);}
       };
-      dlg.append(close,approve);dlg.addEventListener('close',()=>dlg.remove());document.body.appendChild(dlg);dlg.showModal();
+      dlg.append(close,approve);
+      if(st.owner&&isolatedCloudChoice(x,db)){
+        const accept=document.createElement('button');accept.type='button';accept.className='btn';accept.textContent=x.remote.deleted?'قبول الحذف من السحابة':'قبول نسخة السحابة';
+        accept.onclick=async()=>{
+          if(!confirm('سيتم حفظ نسخة إنقاذ من تعديلك واعتماد نسخة السحابة لهذا المستند فقط. هل تريد المتابعة؟'))return;
+          accept.disabled=true;approve.disabled=true;close.disabled=true;
+          try{await acceptCloudConflict(x);dlg.close();await sync(true);refreshView();}
+          catch(e){accept.disabled=false;approve.disabled=false;close.disabled=false;toast(e.message,1);}
+        };dlg.append(accept);
+      }
+      dlg.addEventListener('close',()=>dlg.remove());document.body.appendChild(dlg);dlg.showModal();
     }).catch(e=>toast(e.message,1));
   }
   async function downloadConflictArchive() {
