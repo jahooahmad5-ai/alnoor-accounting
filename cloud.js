@@ -196,6 +196,55 @@ const Cloud = (() => {
     return eligible.length;
   }
 
+  const permissionDenied=e=>!!e&&(e.status===403||e.status===401&&/row-level|policy/i.test(e.message));
+  // Isolate only plain representative documents. Never split a linked receipt,
+  // return, deletion or a batch with catalog/transfer dependencies.
+  function isolatedDeniedCandidates(rows,ledger) {
+    if(rows.some(r=>r.deleted||(!financialKind(r.kind)&&r.kind!=='seq')))return [];
+    return rows.filter(r=>{
+      const d=r.data;
+      if(r.kind!=='invoices'||!d||d.type!=='sale'||!['cash','credit'].includes(d.pay)||d.cur==='fx'||d.returnOf||d.costPosting)return false;
+      if((ledger.vouchers||[]).some(v=>v.inv===r.id||v.fxSettlement?.invoiceId===r.id))return false;
+      if((ledger.invoices||[]).some(v=>v.returnOf===r.id))return false;
+      return !rows.some(v=>v.data&&(v.data.inv===r.id||v.data.fxSettlement?.invoiceId===r.id||v.data.returnOf===r.id));
+    });
+  }
+  async function notifyDeniedIndependent(rows,sent) {
+    const company=st.company,user=st.session?.uid;
+    if(st.owner||!company||!user)return 0;
+    const candidates=isolatedDeniedCandidates(rows,db);
+    // Keep an exact, durable fingerprint so retries do not repeatedly notify
+    // the manager about the same local proposal. Do not clear the local ledger.
+    st.deniedNotices=st.deniedNotices||{};
+    let count=0;
+    for(const r of candidates){
+      const k=r.kind+'/'+r.id, fingerprint=JSON.stringify([company,user,sent[k]]);
+      if(st.company!==company||st.session?.uid!==user||recs()[k]!==sent[k])continue;
+      if(st.deniedNotices[k]===fingerprint)continue;
+      try{
+        const {company_id,...record}=r;
+        const result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',body:JSON.stringify({p_company:company,p_records:[{...record,expected_updated_at:docRevision(k)}]})});
+        if(st.company!==company||st.session?.uid!==user)throw Error('تغيّرت الجلسة');
+        if(result?.status==='conflict')continue;
+        if(result?.status!=='saved'||result.documents?.length!==1)throw Error('رد حفظ غير صالح');
+        const a=result.documents[0];
+        if(a.kind!==r.kind||a.id!==r.id||!['saved','unchanged'].includes(a.status)||typeof a.updated_at!=='string'||!Number.isFinite(Date.parse(a.updated_at)))throw Error('رد حفظ غير صالح');
+        const old={...versionScope()},dirty={...st.dirty};
+        versionScope()[k]=a.updated_at;if(recs()[k]===sent[k])delete st.dirty[k];
+        if(!saveSt()){st.docVersions=old;st.dirty=dirty;throw Error('لم يحفظ تأكيد المزامنة');}
+      }catch(e){
+        if(!permissionDenied(e))throw e;
+        if(st.company!==company||st.session?.uid!==user||recs()[k]!==sent[k])continue;
+        queueReject(r);
+        st.deniedNotices[k]=fingerprint;
+        if(!saveSt()){delete st.deniedNotices[k];throw Error('لم يتم حفظ حالة إشعار المدير');}
+        count++;
+      }
+    }
+    await sendRejects();
+    return count;
+  }
+
   /* ---------- رفع وتنزيل ---------- */
   async function push() {
     versionScope();
@@ -236,8 +285,15 @@ const Cloud = (() => {
       const records=rows.map(({company_id,...r}) => ({...r,
         ...(financialKind(r.kind) ? {expected_updated_at:docRevision(r.kind+'/'+r.id)} : {})}));
       if(records.length>10000) throw new Error('عمليات كثيرة معلّقة — صدّرها قبل المتابعة');
-      const result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',
-        body:JSON.stringify({p_company:company,p_records:records})});
+      let result;
+      try{result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',body:JSON.stringify({p_company:company,p_records:records})});}
+      catch(e){
+        if(!st.owner&&permissionDenied(e)&&st.company===company&&st.session?.uid===user){
+          const n=await notifyDeniedIndependent(rows,sent);
+          if(n)throw Error('تم حفظ '+n+' تعديل مرفوض للمراجعة — بقيت العمليات الأصلية محفوظة؛ راجع المدير');
+        }
+        throw e;
+      }
       if(st.company!==company || st.session?.uid!==user) throw new Error('تغيّرت جلسة المزامنة');
       if(result?.status==='conflict') {
         st.docConflict={company,kind:result.document?.kind,id:result.document?.id,at:Date.now()};
