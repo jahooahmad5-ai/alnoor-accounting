@@ -104,11 +104,11 @@ V.settings = (id, q, view) => {
     const r = new FileReader();
     r.onload = async () => {
       try {
-        const d = JSON.parse(r.result);
+        const d = backupFileLedger(JSON.parse(r.result));
         if (!validBackup(d)) throw 0;
         if (!confirm('سيتم استبدال كل البيانات الحالية بالنسخة المختارة. متابعة؟')) return;
         if (await replaceLedgerSafely(d)) { toast('تمت الاستعادة'); go('#/'); }
-      } catch (err) { toast('الملف غير صالح', 1); }
+      } catch (err) { toast(err?.message === 'النسخة تخص شركة أخرى — لم يتم استبدال البيانات' ? err.message : 'الملف غير صالح', 1); }
     };
     r.readAsText(f);
   };
@@ -145,7 +145,7 @@ V.settings = (id, q, view) => {
       } catch(e) { toast(e.message,1); }
     },
     export: () => {
-      const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(backupFilePayload(db), null, 1)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `daftar-backup-${today()}.json`;
       document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     },

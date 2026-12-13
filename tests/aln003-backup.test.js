@@ -105,6 +105,18 @@ module.exports = [
         assert.deepEqual(await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')})),cleanBefore);
         assert.equal(await p.evaluate(()=>Cloud.info().pending),0);
         assert.equal(p.cloud.pushed.length,0);
+        const scoped=await p.evaluate(d=>backupFilePayload(d),fixture);
+        assert.equal(scoped.company,'c1');
+        assert.equal(scoped.format,'alnoor-company-backup-v1');
+        await p.locator('#imp').setInputFiles([]);
+        await upload(p,{...scoped,company:'c-other'});
+        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('النسخة تخص شركة أخرى'));
+        assert.deepEqual(await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')})),cleanBefore);
+        assert.equal(p.cloud.pushed.length,0);
+        await p.locator('#imp').setInputFiles([]);
+        await upload(p,scoped);
+        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
+        assert.equal(p.cloud.pushed.length,0);
         assert.deepEqual(p.errors,[]);
       } finally {await p.context().close();}
     }

@@ -53,12 +53,26 @@ async function wipeLocalData(keepPos) {
 
 /* ---- النسخة الاحتياطية الأوتوماتيكية: كل يوم نسخة على هالموبايل (آخر 7 أيام)، وبترجعلها بكبسة ---- */
 const AUTO_DAYS = 7;
+// A provenance label prevents accidental cross-company file restore; it is not
+// a signature or authorization. Legacy raw files have no verified company.
+const backupCompany = () => window.Cloud ? Cloud.info().company || null : null;
+function backupFilePayload(data, company = backupCompany()) {
+  return company ? {format:'alnoor-company-backup-v1',company,db:data} : data;
+}
+function backupFileLedger(raw) {
+  if(raw?.format !== 'alnoor-company-backup-v1') return raw;
+  if(typeof raw.company !== 'string' || !raw.company || !validBackup(raw.db))
+    throw new Error('الملف غير صالح');
+  if(raw.company !== backupCompany())
+    throw new Error('النسخة تخص شركة أخرى — لم يتم استبدال البيانات');
+  return raw.db;
+}
 const bkOk = () => !!(window.Store && Store.info().idb) && !isSeller();
 async function autoBackup(force) {
   if (!bkOk() || window.__tabInactive) return;
   try {
     const key = 'bak:' + today(), have = await Store.keys('bak:');
-    if (!have.includes(key) || force) await Store.put(key, JSON.stringify({ at: Date.now(), db }));
+    if (!have.includes(key) || force) await Store.put(key, JSON.stringify({ at: Date.now(), company: backupCompany(), db }));
     const days = (await Store.keys('bak:')).filter(k => /^bak:\d{4}-\d\d-\d\d$/.test(k)).sort().reverse();
     for (const k of days.slice(AUTO_DAYS)) await Store.del(k);
   } catch (e) { /* ما منوقّف البرنامج إذا ما زبطت النسخة */ }
@@ -70,7 +84,7 @@ async function snapshotPre() {
     return false;
   }
   try {
-    const raw=JSON.stringify({at:Date.now(),db});
+    const raw=JSON.stringify({at:Date.now(),company:backupCompany(),db});
     await Store.put('bak:pre',raw);
     if(await Store.get('bak:pre')!==raw)throw Error('لم يتم تأكيد نسخة الإنقاذ');
     return true;
@@ -169,7 +183,7 @@ async function autoBackupCard(el) {
     const b = e.target.closest('[data-bk]'); if (!b) return;
     const it = list.find(x => x.k === b.dataset.k); if (!it) return;
     if (b.dataset.bk === 'dl') {
-      const f = new File([it.raw.length ? JSON.stringify(JSON.parse(it.raw).db, null, 1) : ''], `النور-نسخة-${it.k.slice(4)}.json`, { type: 'application/json' });
+      const f = new File([it.raw.length ? JSON.stringify(backupFilePayload(JSON.parse(it.raw).db, JSON.parse(it.raw).company || null), null, 1) : ''], `النور-نسخة-${it.k.slice(4)}.json`, { type: 'application/json' });
       const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
       return;
     }
@@ -178,7 +192,8 @@ async function autoBackupCard(el) {
     b.disabled = true;
     try {
       if (!canSaveDocument()) { b.disabled = false; return; }
-      const d = JSON.parse(it.raw).db;
+      const saved = JSON.parse(it.raw);
+      const d = backupFileLedger(backupFilePayload(saved.db,saved.company || null));
       if (!validBackup(d)) throw new Error('النسخة تالفة');
       // Keep the current database, even when returning to the last restore point.
       if (!(await replaceLedgerSafely(d))) { b.disabled = false; return; }
@@ -219,10 +234,14 @@ async function cloudBackupCard(el) {
     }
     b.disabled = true;
     let d;
-    try { d = await Cloud.backupGet(day); } catch (err2) { toast('ما قدرنا نجيب النسخة: ' + err2.message, 1); b.disabled = false; return; }
+    try {
+      if (backupCompany() !== ci.company || !Cloud.info().owner) throw Error('تغيّرت الشركة');
+      d = await Cloud.backupGet(day);
+      if (backupCompany() !== ci.company || !Cloud.info().owner) throw Error('تغيّرت الشركة أثناء تنزيل النسخة');
+    } catch (err2) { toast('ما قدرنا نجيب النسخة: ' + err2.message, 1); b.disabled = false; return; }
     b.disabled = false;
     if (b.dataset.cb === 'dl') {
-      const f = new File([JSON.stringify(d, null, 1)], `النور-نسخة-سحابة-${day}.json`, { type: 'application/json' });
+      const f = new File([JSON.stringify(backupFilePayload(d,ci.company), null, 1)], `النور-نسخة-سحابة-${day}.json`, { type: 'application/json' });
       const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
       return;
     }
@@ -238,7 +257,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 function backupShare() {
   const stamp = today(), data = backupData();
-  const full = new File([JSON.stringify(db, null, 1)], `النور-نسخة-كاملة-${stamp}.txt`, { type: 'text/plain' });
+  const full = new File([JSON.stringify(backupFilePayload(db), null, 1)], `النور-نسخة-كاملة-${stamp}.txt`, { type: 'text/plain' });
   const csvs = Object.entries(data).map(([n, rows]) => new File([toCsv(rows)], `النور-${n}-${stamp}.csv`, { type: 'text/csv' }));
   const files = [full, ...csvs];
   const done = msg => { try { localStorage.setItem(BK_KEY, String(Date.now())); } catch (e) { /* */ } toast(msg); if (/^#?\/?$/.test(location.hash)) route(); };
