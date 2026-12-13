@@ -863,24 +863,30 @@ const Cloud = (() => {
   async function finishCloudAcceptance() {
     const j=st.cloudAcceptance;
     if(!j)return false;
-    if(j.company!==st.company||j.user!==st.session?.uid||!st.owner||j.kind!=='invoices')
+    if(j.company!==st.company||j.user!==st.session?.uid||!st.owner)
       throw Error('يوجد قرار مراجعة محفوظ لحساب آخر؛ لا يمكن مزامنة هذه العمليات');
-    const before=recs()[j.key]??null, after=j.data===null?null:JSON.stringify(j.data);
-    if(before!==j.before && before!==after)throw Error('تغيّر المستند بعد قرار المراجعة — نزّل نسخة إنقاذ وراجع المدير');
+    const members=j.members||[j],current=recs();
+    if(!members.length||members.some(m=>!financialKind(m.kind)||m.key!==m.kind+'/'+m.id))throw Error('قرار مراجعة غير صالح');
+    for(const m of members){
+      const before=current[m.key]??null,after=m.data===null?null:JSON.stringify(m.data);
+      if(before!==m.before&&before!==after)throw Error('تغيّر المستند بعد قرار المراجعة — نزّل نسخة إنقاذ وراجع المدير');
+    }
     if(window.__tabInactive)throw Error('التبويب غير نشط');
     const priorLock=window.__savingDocument;
     window.__savingDocument=true;
     try{
       const staged=JSON.parse(JSON.stringify(db));
-      const arr=staged[j.kind],i=arr.findIndex(d=>d.id===j.id);
-      if(j.data===null){if(i>=0)arr.splice(i,1);}
-      else if(i>=0)arr[i]=j.data;else arr.push(j.data);
+      for(const m of members){
+        const arr=staged[m.kind],i=arr.findIndex(d=>d.id===m.id);
+        if(m.data===null){if(i>=0)arr.splice(i,1);}
+        else if(i>=0)arr[i]=m.data;else arr.push(m.data);
+      }
       const raw=JSON.stringify(staged);
       if(window.Store){if(!(await Store.write(raw)))throw Error('تعذّر حفظ نسخة السحابة على الجهاز');}
       else localStorage.setItem(DBKEY,raw);
       db=staged;_eng=null;_acc=null;snap=recs();
       const oldDirty={...st.dirty},oldVersions={...versionScope()},oldConflict=st.docConflict,oldPull=st.lastPull,oldPrivate=st.privateRev,oldArchive=st.lastConflictArchive;
-      delete st.dirty[j.key];versionScope()[j.key]=j.revision;
+      for(const m of members){delete st.dirty[m.key];if(m.revision)versionScope()[m.key]=m.revision;else delete versionScope()[m.key];}
       st.docConflict=null;st.lastPull=null;st.privateRev=null;st.lastConflictArchive={company:j.company,key:j.archive};delete st.cloudAcceptance;
       if(!saveSt()){
         st.dirty=oldDirty;st.docVersions=oldVersions;st.docConflict=oldConflict;st.lastPull=oldPull;st.privateRev=oldPrivate;st.lastConflictArchive=oldArchive;st.cloudAcceptance=j;
@@ -908,6 +914,119 @@ const Cloud = (() => {
       await finishCloudAcceptance();
     }finally{window.__savingDocument=false;busy=false;pill();}
   }
+  // Ordinary base-currency sales and their original linked receipts only.
+  function ordinarySaleGroup(root, members) {
+    const inv=members.find(m=>m.kind==='invoices'&&m.id===root);
+    if(!inv)return false;
+    for(const side of ['local','cloud']){
+      const get=m=>side==='local'?(m.local===undefined?null:JSON.parse(m.local)):m.remote?.deleted?null:m.remote?.data||null;
+      const sale=get(inv), receipts=members.filter(m=>m.kind==='vouchers').map(get).filter(Boolean);
+      if(!sale){if(receipts.length)return false;continue;}
+      if(sale.type!=='sale'||sale.cur==='fx'||sale.returnOf||sale.costPosting||!['cash','credit'].includes(sale.pay))return false;
+      if(receipts.length&&sale.pay!=='credit')return false;
+      if(receipts.some(v=>v.type!=='receipt'||v.cur==='fx'||v.fxSettlement||v.inv!==root||v.acc!==sale.party||String(v.rep||'')!==String(sale.rep||'')||!(Number(v.amount)>0)))return false;
+    }
+    return true;
+  }
+  async function fetchReviewRecord(company,kind,id){
+    const rows=await http('/rest/v1/records?company_id=eq.'+encodeURIComponent(company)+'&kind=eq.'+encodeURIComponent(kind)+'&id=eq.'+encodeURIComponent(id)+'&select=kind,id,data,deleted,updated_at&limit=2');
+    if(!Array.isArray(rows)||rows.length>1)throw Error('تعذّر قراءة المستند المرتبط');
+    if(!rows.length)return null;
+    const r=rows[0];
+    if(r.kind!==kind||r.id!==id||typeof r.deleted!=='boolean'||typeof r.updated_at!=='string'||!Number.isFinite(Date.parse(r.updated_at))||(!r.deleted&&!cleanDoc(kind,r.data,id)))throw Error('بيانات المستند المرتبط غير صالحة');
+    return {data:r.data,deleted:r.deleted,updated_at:r.updated_at};
+  }
+  async function loadSaleGroup(x){
+    if(!st.owner)return null;
+    const local=x.local===undefined?null:JSON.parse(x.local),remote=x.remote.deleted?null:x.remote.data;
+    const root=x.kind==='invoices'?x.id:(local?.inv||remote?.inv);
+    if(!root||!RX_ID.test(root))return null;
+    if(x.kind==='vouchers'&&((local?.inv&&local.inv!==root)||(remote?.inv&&remote.inv!==root)))throw Error('تغيّر ارتباط السند؛ يلزم تدقيق مستقل');
+    const company=x.company,current=recs();
+    const prefix='/rest/v1/records?company_id=eq.'+encodeURIComponent(company)+'&deleted=eq.false&select=kind,id,data,deleted,updated_at&limit=101';
+    const linked=await http(prefix+'&kind=eq.vouchers&data->>inv=eq.'+encodeURIComponent(root));
+    if(!Array.isArray(linked)||linked.length>100||linked.some(r=>r.kind!=='vouchers'||r.data?.inv!==root||!RX_ID.test(String(r.id))))throw Error('تعذّر تحديد جميع السندات المرتبطة');
+    const ids=new Set(linked.map(r=>r.id));
+    for(const v of db.vouchers||[])if(v.inv===root)ids.add(v.id);
+    if(x.kind==='vouchers')ids.add(x.id);
+    const tombstones=Object.keys(st.dirty).filter(k=>k.startsWith('vouchers/')&&!current[k]);
+    if(tombstones.length>100)throw Error('عمليات حذف كثيرة تحتاج مراجعة');
+    for(const k of tombstones){
+      const id=k.slice(9),r=await fetchReviewRecord(company,'vouchers',id);
+      if(r?.data?.inv===root)ids.add(id);
+      else if(!r||r.deleted)throw Error('يوجد سند محذوف لا يمكن التحقق من ارتباطه؛ راجعه أولاً');
+    }
+    if(!ids.size)return null;
+    if((db.invoices||[]).some(d=>d.returnOf===root)||(db.vouchers||[]).some(v=>v.fxSettlement?.invoiceId===root))throw Error('توجد مرتجعات أو تسويات صرف مرتبطة؛ يلزم تدقيق مستقل');
+    for(const q of ['&kind=eq.invoices&data->>returnOf=eq.','&kind=eq.vouchers&data->fxSettlement->>invoiceId=eq.']){
+      const rows=await http(prefix+q+encodeURIComponent(root));
+      if(!Array.isArray(rows)||rows.length)throw Error('توجد مستندات مالية أخرى مرتبطة؛ يلزم تدقيق مستقل');
+    }
+    const keys=['invoices/'+root,...[...ids].sort().map(id=>'vouchers/'+id)],members=[];
+    for(const key of keys){
+      const [kind,id]=key.split('/'),remote=await fetchReviewRecord(company,kind,id);
+      const m={company,user:x.user,kind,id,key,local:current[key],base:docRevision(key),dirty:!!st.dirty[key],remote};
+      if(!remote&&!m.local)throw Error('تعذّر التحقق من المستند المرتبط');
+      members.push(m);
+    }
+    const primary=members.find(m=>m.key===x.key);
+    if(!primary||!same(primary.remote,x.remote)||!conflictStillCurrent(x)||!groupLocalsCurrent(members))throw Error('تغيّرت المستندات أثناء المراجعة');
+    if(!ordinarySaleGroup(root,members))throw Error('المجموعة تتطلب تدقيقاً محاسبياً خاصاً؛ بقيت كل العمليات محفوظة');
+    return {root,members};
+  }
+  function groupLocalsCurrent(members){
+    const current=recs();
+    return members.every(m=>st.company===m.company&&st.session?.uid===m.user&&current[m.key]===m.local&&!!st.dirty[m.key]===m.dirty&&docRevision(m.key)===m.base);
+  }
+  function groupLocalRecords(group){
+    const out=[];
+    for(const m of group.members){
+      const local=m.local===undefined?null:JSON.parse(m.local);
+      const remote=m.remote&&!m.remote.deleted?cleanDoc(m.kind,m.remote.data,m.id):null;
+      if(!m.dirty&&!same(local,remote))throw Error('توجد نسخة مرتبطة أحدث في السحابة؛ اقبل نسخة السحابة أو أعد المراجعة');
+      if(!local&&!m.remote)continue;
+      out.push({kind:m.kind,id:m.id,data:m.dirty?local:(local?m.remote.data:null),deleted:!local,expected_updated_at:m.remote?.updated_at||null});
+    }
+    return out;
+  }
+  async function resolveSaleGroup(x,group,acceptCloud){
+    if(busy||window.__savingDocument||window.__tabInactive||st.cloudAcceptance||!conflictStillCurrent(x)||!groupLocalsCurrent(group.members))throw Error('تغيّرت المجموعة — أعد المراجعة');
+    busy=true;window.__savingDocument=true;
+    try{
+      const latest=await loadSaleGroup(x);
+      if(!latest||!same(latest,group))throw Error('تغيّرت النسخة السحابية أو ارتباط السندات — أعد المراجعة');
+      const archive='alnoor-conflict:'+x.company+':'+x.id+':'+Date.now();
+      const raw=JSON.stringify({...pendingExport(),reviewedGroup:group.members,decision:acceptCloud?'accept-cloud-group':'approve-local-group'});
+      if(window.Store&&Store.info().idb){await Store.put(archive,raw);if(await Store.get(archive)!==raw)throw Error('لم يتم تأكيد حفظ نسخة الإنقاذ');}
+      else{localStorage.setItem(archive,raw);if(localStorage.getItem(archive)!==raw)throw Error('لم يتم تأكيد حفظ نسخة الإنقاذ');}
+      if(!conflictStillCurrent(x)||!groupLocalsCurrent(group.members)||window.__tabInactive)throw Error('تغيّرت المجموعة بعد حفظ نسخة الإنقاذ');
+      if(acceptCloud){
+        const members=group.members.map(m=>({kind:m.kind,id:m.id,key:m.key,before:m.local??null,data:m.remote&&!m.remote.deleted?cleanDoc(m.kind,m.remote.data,m.id):null,revision:m.remote?.updated_at||null}));
+        if(members.some((m,i)=>group.members[i].remote&&!group.members[i].remote.deleted&&!m.data))throw Error('نسخة سحابية غير صالحة');
+        st.cloudAcceptance={company:x.company,user:x.user,members,archive};
+        if(!saveSt()){delete st.cloudAcceptance;throw Error('تعذّر حفظ قرار المراجعة');}
+        await finishCloudAcceptance();
+      }else{
+        if(Object.keys(st.dirty).some(k=>!financialKind(k.split('/')[0])&&k!=='seq/main'))throw Error('توجد تغييرات مواد أو حسابات معلّقة؛ لا يمكن فصلها عن المستندات بأمان');
+        const records=groupLocalRecords(group);
+        const result=await http('/rest/v1/rpc/save_records_if_current',{method:'POST',body:JSON.stringify({p_company:x.company,p_records:records})});
+        if(!groupLocalsCurrent(group.members)||window.__tabInactive)throw Error('تغيّرت المجموعة أثناء الحفظ؛ أعد المزامنة');
+        if(result?.status==='conflict')throw Error('تغيّرت إحدى الوثائق على السحابة — لم يُحفظ أي جزء');
+        if(result?.status!=='saved'||!Array.isArray(result.documents)||result.documents.length!==records.length)throw Error('لم يتم تأكيد حفظ المجموعة');
+        const versions={};
+        for(const r of result.documents){
+          const k=r.kind+'/'+r.id;
+          if(!records.some(m=>m.kind===r.kind&&m.id===r.id)||versions[k]||!['saved','unchanged'].includes(r.status)||typeof r.updated_at!=='string'||!Number.isFinite(Date.parse(r.updated_at)))throw Error('رد تأكيد المجموعة غير صالح');
+          versions[k]=r.updated_at;
+        }
+        const old={dirty:{...st.dirty},docVersions:{...versionScope()},docConflict:st.docConflict,lastConflictArchive:st.lastConflictArchive,lastPull:st.lastPull};
+        commitVersions(versions);
+        for(const m of group.members)delete st.dirty[m.key];
+        st.docConflict=null;st.lastConflictArchive={company:x.company,key:archive};st.lastPull=null;
+        if(!saveSt()){Object.assign(st,old);throw Error('لم يُحفظ تأكيد المجموعة؛ ستُعاد المحاولة دون تكرار');}
+      }
+    }finally{window.__savingDocument=false;busy=false;pill();}
+  }
   function conflictDisplayRows(x, items) {
     const local=x.local===undefined?null:JSON.parse(x.local),remote=x.remote.deleted?null:x.remote.data;
     const value=(d,k)=>d?String(d[k]??'—'):'—';
@@ -929,7 +1048,8 @@ const Cloud = (() => {
   function showConflictReview() {
     if(st.cloudAcceptance)return toast('يوجد قرار مراجعة محفوظ؛ اضغط مزامنة لاستكماله قبل أي مراجعة جديدة',1);
     if(busy || window.__savingDocument || window.__tabInactive) return toast('انتظر انتهاء الحفظ أو المزامنة',1);
-    loadConflictReview().then(x=>{
+    loadConflictReview().then(async x=>{
+      const group=await loadSaleGroup(x);
       if(!conflictStillCurrent(x)) throw new Error('تغيّرت العملية أثناء المراجعة');
       const dlg=document.createElement('dialog');dlg.style.cssText='max-width:min(760px,94vw);max-height:85vh;overflow:auto';
       const h=document.createElement('h3');h.textContent='مراجعة تعارض المستند';
@@ -938,29 +1058,32 @@ const Cloud = (() => {
       const table=document.createElement('table');table.style.cssText='width:100%;table-layout:fixed;border-collapse:collapse;direction:rtl;font-size:13px';
       const addRow=(values,header=false)=>{const tr=document.createElement('tr');for(const v of values){const td=document.createElement(header?'th':'td');td.textContent=v;td.style.cssText='white-space:normal;overflow-wrap:anywhere;vertical-align:top;padding:6px;border:1px solid #ccc';tr.append(td);}if(!header&&values[1]!==values[2])tr.style.background='#fef3c7';table.append(tr);};
       addRow(['البيان','السحابة','تعديلي'],true);
-      for(const row of conflictDisplayRows(x,db.items))addRow(row);
+      for(const m of group?group.members:[x]){
+        if(group)addRow([m.kind==='invoices'?'الفاتورة':'سند القبض',m.id,m.id],true);
+        for(const row of conflictDisplayRows({...m,remote:m.remote||{deleted:true,data:null}},db.items))addRow(row);
+      }
       dlg.append(table);
       const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='التفاصيل التقنية الكاملة (اختياري)';details.append(summary);
       for(const [label,value] of [['نسخة السحابة الحالية',x.remote],['التعديل المحلي',x.local===undefined?{deleted:true}:JSON.parse(x.local)]]){
         const title=document.createElement('b');title.textContent=label;
-        const pre=document.createElement('pre');pre.style.cssText='direction:ltr;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;background:#f3f4f6;padding:8px;color:#111827';pre.textContent=JSON.stringify(value,null,2);details.append(title,pre);
+        const pre=document.createElement('pre');pre.style.cssText='direction:ltr;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;background:#f3f4f6;padding:8px;color:#111827';pre.textContent=JSON.stringify(group?group.members.map(m=>({kind:m.kind,id:m.id,data:label==='نسخة السحابة الحالية'?m.remote:m.local===undefined?null:JSON.parse(m.local)})):value,null,2);details.append(title,pre);
       }
       dlg.append(details);
       const close=document.createElement('button');close.type='button';close.textContent='إغلاق دون تغيير';close.className='btn';close.onclick=()=>dlg.close();
-      const approve=document.createElement('button');approve.type='button';approve.className='btn pri';approve.textContent='اعتماد تعديلي بعد المراجعة';
+      const approve=document.createElement('button');approve.type='button';approve.className='btn pri';approve.textContent=group?'اعتماد الفاتورة وسنداتها معاً':'اعتماد تعديلي بعد المراجعة';
       approve.onclick=async()=>{
         if(!confirm('هل راجعت النسختين وتريد اعتماد تعديلك كاملاً؟')) return;
         approve.disabled=true;
-        try { await approveReviewedConflict(x);dlg.close();await sync(true); }
+        try { if(group)await resolveSaleGroup(x,group,false);else await approveReviewedConflict(x);dlg.close();await sync(true); }
         catch(e){approve.disabled=false;toast(e.message,1);}
       };
       dlg.append(close,approve);
-      if(st.owner&&isolatedCloudChoice(x,db)){
-        const accept=document.createElement('button');accept.type='button';accept.className='btn';accept.textContent=x.remote.deleted?'قبول الحذف من السحابة':'قبول نسخة السحابة';
+      if(st.owner&&(group||isolatedCloudChoice(x,db))){
+        const accept=document.createElement('button');accept.type='button';accept.className='btn';accept.textContent=group?'قبول نسخة السحابة للمجموعة':x.remote.deleted?'قبول الحذف من السحابة':'قبول نسخة السحابة';
         accept.onclick=async()=>{
-          if(!confirm('سيتم حفظ نسخة إنقاذ من تعديلك واعتماد نسخة السحابة لهذا المستند فقط. هل تريد المتابعة؟'))return;
+          if(!confirm('سيتم حفظ نسخة إنقاذ من تعديلاتك واعتماد نسخة السحابة للمستندات المعروضة فقط. هل تريد المتابعة؟'))return;
           accept.disabled=true;approve.disabled=true;close.disabled=true;
-          try{await acceptCloudConflict(x);dlg.close();await sync(true);refreshView();}
+          try{if(group)await resolveSaleGroup(x,group,true);else await acceptCloudConflict(x);dlg.close();await sync(true);refreshView();}
           catch(e){accept.disabled=false;approve.disabled=false;close.disabled=false;toast(e.message,1);}
         };dlg.append(accept);
       }
