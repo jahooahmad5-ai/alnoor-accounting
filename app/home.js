@@ -347,7 +347,8 @@ V.home = (id, q, view) => {
   const D = dashData(), t = today(), C = esc(cur());
   const st = engine().stock;
   const low = db.items.filter(i => num(i.minQty) > 0 && (st[i.id]?.qty || 0) <= num(i.minQty));
-  const neg = db.items.filter(i => !i.hidden && (st[i.id]?.qty || 0) < -1e-9).length;
+  const shortages=stockShortages(st,db.items);
+  const neg=shortages.filter(x=>x.total<0).length;
   const inStock = db.items.filter(i => !i.hidden && (st[i.id]?.qty || 0) > 1e-9).length;
   const recent = db.invoices.filter(i => !i.rep).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0)).slice(0, 8);
   const nDebt = customers().filter(a => partyBal(a) > 0.004).length, nOwe = suppliers().filter(a => partyBal(a) > 0.004).length;
@@ -379,6 +380,7 @@ V.home = (id, q, view) => {
   </div>
   ${(() => { const n = outboxDocs().length; return n ? `<a class="card ob-home" href="#/outbox">📤 <b>${n} رسالة من المندوب</b> بانتظار إرسالها إلى الزبائن من جهازك ← <u>فتح</u></a>` : ''; })()}
   ${(() => { const n = debtors().filter(promiseDue).length; return n ? `<a class="card ob-home" href="#/debts?f=due">📅 <b>${n} زبون</b> موعد دفعتهم اليوم أو قد فات ← <u>الديون</u></a>` : ''; })()}
+  ${shortages.length ? `<a class="card ob-home" href="#/report/stock" style="border:2px solid #b45309"><b>⚠️ عجز مخزون: ${shortages.length} مادة</b><br><small>الكميات الحالية أو كميات أحد المواقع بالسالب. المبيعات محفوظة؛ راجع الجرد والحركات ولا تسجّل شراءً إلا إذا حصل فعلياً. ← مراجعة المخزون</small></a>` : ''}
   <div class="dk-grid">
     ${dk({ l: 'مبيعات اليوم', i: 'cart', c: 'g', href: '#/report/dayprofit', v: money(D.today.s), s: D.yest.s ? `${dDelta(D.today.s, D.yest.s)} عن أمس` : `${D.n.today} فاتورة اليوم` })}
     ${dk({ l: 'مبيعات هذا الشهر', i: 'trend', c: 'b', href: `#/report/soldby?${ym}`, v: money(D.month.s), s: D.prev.s ? `${dDelta(D.month.s, D.prev.s)} عن الشهر الماضي` : `${D.n.month} فاتورة` })}
