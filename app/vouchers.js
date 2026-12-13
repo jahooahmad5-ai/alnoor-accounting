@@ -20,8 +20,8 @@ function accMoves(a, n = 30) {
     const d = e.lines.filter(l => l.acc === a.id).reduce((s, l) => s + (l.dr - l.cr) * sign, 0);
     if (!d) continue;
     let label = 'قيد', no = e.no, note = '';
-    if (e.src === 'invoice') { const i = db.invoices.find(x => x.id === e.ref); label = i ? INV_TYPES[i.type].replace('فاتورة ', '') : 'فاتورة'; no = i ? i.no : no; note = i && i.note || ''; }
-    else if (e.src === 'voucher') { const v = db.vouchers.find(x => x.id === e.ref); label = v && v.type === 'payment' ? 'سند دفع' : 'سند قبض'; no = v ? v.no : no; note = v && v.note || ''; }
+    if (e.src === 'invoice') { const i = db.invoices.find(x => x.id === e.ref); label = i ? INV_TYPES[i.type].replace('فاتورة ', '') : 'فاتورة'; no = i ? documentDisplayNo(i) : no; note = i && i.note || ''; }
+    else if (e.src === 'voucher') { const v = db.vouchers.find(x => x.id === e.ref); label = v && v.type === 'payment' ? 'سند دفع' : 'سند قبض'; no = v ? documentDisplayNo(v) : no; note = v && v.note || ''; }
     else if (e.desc) note = e.desc;
     out.push({ date: e.date, label, no, amt: r2(d), note, src: e.src, ref: e.ref });
   }
@@ -45,7 +45,7 @@ V.voucher = (id, q, view) => {
   if (!orig) reserveNo(type);
   const boxes = cashAccounts();
   const draw = () => {
-    const a = acc(accId), no = orig ? orig.no : 'جديد';
+    const a = acc(accId), no = orig ? documentDisplayNo(orig) : 'جديد';
     const moves = a ? accMoves(a) : [];
     const bal = a ? partyBal(a) : 0;
     const isR = type === 'receipt';
@@ -71,7 +71,7 @@ V.voucher = (id, q, view) => {
       </div>
       <input name="rate" class="vp-in" type="number" step="any" inputmode="decimal" placeholder="سعر الصرف (${esc(cur())} لكل 1 ${esc(FX().sym)})" value="${esc(v.rate)}" ${v.cur === 'fx' ? '' : 'hidden'}>
       <small class="vp-old" id="vpOld"></small>
-      ${fxEnabled || validFxSettlement(orig) ? field({k:'fxSource',l:'تسديد فاتورة أجنبية (اختياري)',t:'select',opts:[['','— سند عادي —'],...db.invoices.filter(d=>d.cur==='fx' && d.pay==='credit' && d.party===accId && d.type===(isR?'sale':'purchase')).map(d=>[d.id,'رقم '+d.no+' — '+d.date])]},fxSource) : ''}
+      ${fxEnabled || validFxSettlement(orig) ? field({k:'fxSource',l:'تسديد فاتورة أجنبية (اختياري)',t:'select',opts:[['','— سند عادي —'],...db.invoices.filter(d=>d.cur==='fx' && d.pay==='credit' && d.party===accId && d.type===(isR?'sale':'purchase')).map(d=>[d.id,'رقم '+documentDisplayNo(d)+' — '+d.date])]},fxSource) : ''}
       ${validFxSettlement(orig) ? '<p class="ok">فرق الصرف مثبت في قيد مستقل؛ لا يمكن تعديل بياناته المالية.</p>' : ''}
       <input name="note" class="vp-in" placeholder="📝 ملاحظات (اختياري)" value="${esc(v.note || '')}">
       ${boxes.length > 1 ? `<select name="cashAcc" class="vp-in">${boxes.map(bx => `<option value="${bx.id}"${v.cashAcc === bx.id ? ' selected' : ''}>💰 ${isR ? 'إلى' : 'من'}: ${esc(bx.name)}</option>`).join('')}</select>` : ''}
@@ -205,7 +205,7 @@ function voucherForm(v, type, preAcc, back) {
     { k: 'cashAcc', l: isR ? 'إلى الصندوق' : 'من الصندوق', t: 'select', opts: accOpts(cashAccounts()), req: 1 },
     { k: 'note', l: 'البيان', full: 1 },
   ];
-  const f = modal((isR ? 'سند قبض' : 'سند دفع') + (v ? ' رقم ' + v.no : ' جديد'), fields(fl, vals) + '<p class="muted" id="vEq"></p>', {
+  const f = modal((isR ? 'سند قبض' : 'سند دفع') + (v ? ' رقم ' + documentDisplayNo(v) : ' جديد'), fields(fl, vals) + '<p class="muted" id="vEq"></p>', {
     extra: v ? `<button type="button" class="btn wa" id="vWa">🟢 واتساب</button>${navigator.bluetooth ? '<button type="button" class="btn" id="vBt">🔵 بلوتوث</button>' : ''}<button type="button" class="btn" id="vRc">🧾 إيصال</button><button type="button" class="btn" id="vPrint">🖨 طباعة</button><button type="button" class="btn red" id="vDel">حذف</button>` : '',
     onSave: async d => {
       if (!canSaveDocument()) return false;
@@ -241,7 +241,7 @@ function voucherForm(v, type, preAcc, back) {
 }
 function voucherHtml(v) {
   const isR = v.type === 'receipt';
-  return `<h3 class="ptitle">${isR ? 'سند قبض' : 'سند دفع'} رقم ${esc(v.no)}${repTagH(v)}</h3>
+  return `<h3 class="ptitle">${isR ? 'سند قبض' : 'سند دفع'} رقم ${esc(documentDisplayNo(v))}</h3>
   ${documentRef(v) ? `<p class="muted">المرجع الثابت: <span dir="ltr">${esc(documentRef(v))}</span>${documentNumberHistory(v).length ? ` — الأرقام السابقة: ${esc(documentNumberHistory(v).join("، "))}` : ""}</p>` : ""}
   <table><tbody><tr><th>التاريخ</th><td>${esc(v.date)}</td></tr><tr><th>${isR ? 'استلمنا من' : 'دفعنا إلى'}</th><td>${esc(accName(v.acc))}</td></tr>
   <tr><th>المبلغ</th><td>${fmt(v.amount)} ${esc(docSym(v))} — بالعملة القديمة: ${oldAmt(v.amount * docRate(v))}</td></tr><tr><th>المبلغ كتابةً</th><td>${esc(moneyWords(v.amount, v))}</td></tr>
@@ -252,7 +252,7 @@ function voucherHtml(v) {
 }
 function sellerVouchers(q, view) {
   const list = db.vouchers.filter(v => v.type === 'receipt' && v.rep === myRep()).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
-  const rows = list.map(v => `<tr data-act="open" data-id="${esc(v.id)}"><td class="n">${esc(v.no)}</td><td class="n">${esc(v.date)}</td><td>${esc(accName(v.acc))}${waBadge(v)}</td><td class="n">${fmt(v.amount)} <small class="muted">${esc(docSym(v))}</small></td></tr>`).join('');
+  const rows = list.map(v => `<tr data-act="open" data-id="${esc(v.id)}"><td class="n">${esc(v.no)}<br><small>${esc(documentSeries(v))}</small></td><td class="n">${esc(v.date)}</td><td>${esc(accName(v.acc))}${waBadge(v)}</td><td class="n">${fmt(v.amount)} <small class="muted">${esc(docSym(v))}</small></td></tr>`).join('');
   view.innerHTML = head('📥 سندات القبض — ' + esc(myRep()), '<button class="btn pri" data-act="new">📥 قبض من زبون</button>') +
     `<div class="card">${table(['الرقم', 'التاريخ', 'الزبون', 'المبلغ'], rows)}</div>`;
   onAct(view, {
@@ -275,7 +275,7 @@ function amountOldHint(f) {
 }
 // طباعة السند: بلوتوث مباشر (إيصال حراري بالجديد والقديم) أو طرق تانية
 function voucherPrintAsk(v, fresh) {
-  const f = modal((fresh ? '✓ حُفظ ' : '') + (v.type === 'receipt' ? 'سند قبض' : 'سند دفع') + ' رقم ' + v.no, voucherHtml(v),
+  const f = modal((fresh ? '✓ حُفظ ' : '') + (v.type === 'receipt' ? 'سند قبض' : 'سند دفع') + ' رقم ' + documentDisplayNo(v), voucherHtml(v),
     { extra: `<button type="button" class="btn wa" id="vWa">🟢 واتساب</button>${navigator.bluetooth ? '<button type="button" class="btn pri" id="vBt">🔵 طباعة بلوتوث</button>' : ''}<button type="button" class="btn${navigator.bluetooth ? '' : ' pri'}" id="vRc">🧾 إيصال (طرق أخرى)</button><button type="button" class="btn" id="vA4">🖨 A4</button>` });
   const bt = $('#vBt', f); if (bt) bt.onclick = () => { $('#dlg').close(); Receipt.printDirect(v); };
   $('#vRc', f).onclick = () => { $('#dlg').close(); Receipt.open(v); };
@@ -318,7 +318,7 @@ V.vouchers = (id, q, view) => {
   if (isSeller()) return sellerVouchers(q, view);
   const t = isSeller() ? 'receipt' : q.t === 'payment' ? 'payment' : q.t === 'receipt' ? 'receipt' : 'all';
   const list = db.vouchers.filter(v => t === 'all' || v.type === t).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
-  const rows = list.map(v => `<tr data-act="open" data-id="${esc(v.id)}"><td class="n">${esc(v.no)}</td><td><span class="badge ${v.type === 'receipt' ? 'sale' : 'purchaseReturn'}">${v.type === 'receipt' ? 'قبض' : 'دفع'}</span></td>
+  const rows = list.map(v => `<tr data-act="open" data-id="${esc(v.id)}"><td class="n">${esc(v.no)}<br><small>${esc(documentSeries(v))}</small></td><td><span class="badge ${v.type === 'receipt' ? 'sale' : 'purchaseReturn'}">${v.type === 'receipt' ? 'قبض' : 'دفع'}</span></td>
     <td class="n">${esc(v.date)}</td><td>${esc(accName(v.acc))}</td><td>${esc(v.note || '')}</td><td class="n">${fmt(v.amount)} <small class="muted">${esc(docSym(v))}</small></td></tr>`).join('');
   const tab = (k, l) => `<a href="#/vouchers?t=${k}" class="${t === k ? 'on' : ''}">${l}</a>`;
   view.innerHTML = head('سندات القبض والدفع', `<button class="btn pri" data-act="new" data-id="receipt">📥 سند قبض</button><button class="btn" data-act="new" data-id="payment">📤 سند دفع</button>`) +
