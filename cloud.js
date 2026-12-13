@@ -111,6 +111,7 @@ const Cloud = (() => {
   }
   function translate(m) {
     const t = String(m);
+    if (/ALNOOR_MFA_REQUIRED/i.test(t)) return 'يتطلب الحساب رمز التحقق بخطوتين — افتح الإعدادات واضغط حماية تسجيل الدخول';
     if (/Invalid login credentials/i.test(t)) return 'الإيميل أو كلمة السر غير صحيحة';
     if (/Email not confirmed/i.test(t)) return 'لم يتم تأكيد الإيميل بعد — افتح رسالة التأكيد في بريدك';
     if (/already registered/i.test(t)) return 'هذا الإيميل مسجّل مسبقاً — استخدم «دخول»';
@@ -121,7 +122,7 @@ const Cloud = (() => {
   }
   function setSession(j) {
     st.session = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in || 3600) * 1000, email: j.user?.email, uid: j.user?.id };
-    saveSt();
+    return saveSt();
   }
   // A refresh token may be rotated by the server. Share one refresh per
   // session, and never apply a response to a logged-out/replaced session.
@@ -153,6 +154,142 @@ const Cloud = (() => {
     tokenRefresh = job;
     try { return await job.promise; }
     finally { if (tokenRefresh === job) tokenRefresh = null; }
+  }
+
+
+  /* ---------- MFA: opt-in manager TOTP, verified by Supabase Auth ---------- */
+  function createMfaClient({call,ask,alive,claims}) {
+  const validId=id=>typeof id==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+  const check=()=>{if(!alive())throw Error('تغيّرت جلسة الدخول — أُلغيت العملية');};
+  const request=async(s,path,method='GET',body)=>{check();const result=await call(s,path,method,body);check();return result;};
+  const uid=s=>s?.user?.id;
+  function validate(s){if(!uid(s)||typeof s.access_token!=='string'||!s.access_token||typeof s.refresh_token!=='string'||!s.refresh_token)throw Error('رد تسجيل الدخول غير صالح');return s;}
+  function verified(user){if(user.factors!=null&&!Array.isArray(user.factors))throw Error('تعذّر التحقق من إعدادات الحماية');return (user.factors||[]).filter(f=>f.status==='verified');}
+  async function getUser(s){validate(s);const u=await request(s,'/user');if(u?.id!==uid(s))throw Error('تغيّر الحساب أثناء التحقق');return u;}
+  async function complete(s,factors,secret){
+    const choices=factors.filter(f=>f.factor_type==='totp'&&validId(f.id));
+    if(!choices.length)throw Error('الحساب محمي بعامل تحقق غير مدعوم — تواصل مع المسؤول لاستعادة الدخول');
+    const reply=await ask({title:secret?'تفعيل حماية الدخول':'التحقق بخطوتين',factors:choices,secret});check();
+    if(!reply)throw Error('أُلغيت عملية التحقق');
+    const id=reply.factorId,code=String(reply.code||'').trim();
+    if(!choices.some(f=>f.id===id)||!/^\d{6}$/.test(code))throw Error('أدخل رمز التحقق المكوّن من 6 أرقام');
+    const prefix='/factors/'+encodeURIComponent(id);
+    const ch=await request(s,prefix+'/challenge','POST',{});
+    if(!validId(ch?.id))throw Error('تعذّر إنشاء تحدي التحقق');
+    let next=await request(s,prefix+'/verify','POST',{challenge_id:ch.id,code});
+    if(!next?.user&&next?.access_token)next={...next,user:await request({access_token:next.access_token},'/user')};
+    validate(next);
+    const c=claims(next.access_token);
+    if(uid(next)!==uid(s)||c?.sub!==uid(s)||c?.aal!=='aal2')throw Error('لم يؤكد الخادم التحقق بخطوتين');
+    return next;
+  }
+  async function stepUp(s){
+    validate(s);check();
+    const factors=verified(s.user);
+    if(!factors.length)return s;
+    const c=claims(s.access_token);
+    if(c?.aal==='aal2'&&c?.sub===uid(s))return s;
+    return complete(s,factors);
+  }
+  async function enroll(s){
+    validate(s);const user=await getUser(s);s={...s,user};
+    if(verified(user).length)return stepUp(s);
+    const f=await request(s,'/factors','POST',{factor_type:'totp',issuer:'Alnoor Accounting'});
+    const secret=f?.totp?.secret;
+    if(!validId(f?.id)||typeof secret!=='string'||!/^[A-Z2-7=]{16,128}$/i.test(secret))throw Error('تعذّر إنشاء مفتاح تطبيق المصادقة');
+    // Never delete a factor automatically after an uncertain verification response.
+    return complete(s,[{id:f.id,factor_type:'totp',friendly_name:'Alnoor'}],secret);
+  }
+  return {stepUp,enroll,getUser};
+}
+  let mfaBusy=false;
+  function jwtClaims(token){
+    try {const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');return JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));}catch(e){return null;}
+  }
+  function mfaDialog({title,factors,secret,password=false}){
+    return new Promise(resolve=>{
+      const dlg=document.createElement('dialog');dlg.dir='rtl';
+      dlg.style.cssText='max-width:min(420px,92vw);padding:20px;z-index:2000';
+      const form=document.createElement('form');form.method='dialog';
+      const h=document.createElement('h3');h.textContent=title;form.append(h);
+      const paragraph=t=>{const p=document.createElement('p');p.textContent=t;form.append(p);};
+      let select=null;
+      if(secret){
+        paragraph('افتح Google Authenticator أو تطبيق مصادقة موثوق، واختر إدخال مفتاح إعداد يدوياً، بنوع يعتمد على الوقت. احفظ المفتاح في مكان آمن خارج الهاتف؛ لا تشاركه.');
+        const key=document.createElement('input');key.type='text';key.value=secret;key.readOnly=true;key.dir='ltr';key.autocomplete='off';key.setAttribute('aria-label','مفتاح الإعداد');key.style.width='100%';key.onclick=()=>key.select();form.append(key);
+      }
+      if(!password){
+        paragraph('أدخل الرمز الحالي من تطبيق المصادقة.');
+        if(factors?.length>1){
+          select=document.createElement('select');select.setAttribute('aria-label','تطبيق المصادقة');
+          for(const [i,f] of factors.entries()){const o=document.createElement('option');o.value=f.id;o.textContent=f.friendly_name||('تطبيق '+(i+1));select.append(o);}form.append(select);
+        }
+      } else paragraph('أعد إدخال كلمة مرور حساب المدير لتفعيل الحماية. تحتاج اتصالاً بالإنترنت.');
+      const input=document.createElement('input');input.type=password?'password':'text';input.autocomplete=password?'current-password':'one-time-code';input.required=true;
+      input.setAttribute('aria-label',password?'كلمة المرور':'رمز التحقق');input.dir='ltr';input.style.width='100%';
+      if(!password){input.inputMode='numeric';input.maxLength=6;}form.append(input);
+      const err=document.createElement('p');err.className='bad';err.setAttribute('role','alert');form.append(err);
+      const buttons=document.createElement('div');buttons.className='form-actions';
+      const ok=document.createElement('button');ok.type='submit';ok.className='btn pri';ok.textContent='تأكيد';
+      const cancel=document.createElement('button');cancel.type='button';cancel.className='btn';cancel.textContent='إلغاء';buttons.append(ok,cancel);form.append(buttons);dlg.append(form);document.body.append(dlg);
+      let finished=false;
+      const finish=value=>{if(finished)return;finished=true;input.value='';dlg.remove();resolve(value);};
+      cancel.onclick=()=>finish(null);dlg.addEventListener('cancel',e=>{e.preventDefault();finish(null);});dlg.addEventListener('close',()=>finish(null));
+      form.onsubmit=e=>{e.preventDefault();let code=input.value;
+        if(!password){code=code.trim().replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));if(!/^\d{6}$/.test(code)){err.textContent='الرمز يجب أن يتكون من 6 أرقام';return;}}
+        finish(password?code:{code,factorId:select?select.value:factors[0].id});
+      };
+      try{dlg.showModal();input.focus();}catch(e){finish(null);}
+    });
+  }
+  function mfaScope(){
+    const session=st.session,company=st.company,{url,key}=cfg();
+    return ()=>st.session===session&&st.company===company&&cfg().url===url&&cfg().key===key&&!window.__tabInactive;
+  }
+  function mfaClient(alive){
+    return createMfaClient({alive,claims:jwtClaims,ask:mfaDialog,
+      call:(s,path,method,body)=>http('/auth/v1'+path,{method,headers:{Authorization:'Bearer '+s.access_token},...(body===undefined?{}:{body:JSON.stringify(body)})},false)});
+  }
+  async function runMfa(fn){
+    if(mfaBusy||busy||window.__tabInactive)throw Error('توجد عملية مزامنة أو تحقق جارية — حاول مجدداً');
+    mfaBusy=true;try{return await fn();}finally{mfaBusy=false;}
+  }
+  async function passwordLogin(email,password){
+    return runMfa(async()=>{
+      const alive=mfaScope(),client=mfaClient(alive);
+      const j=await http('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email,password})},false);
+      if(!alive())throw Error('تغيّرت جلسة الدخول');
+      return client.stepUp(j);
+    });
+  }
+  async function manageMfa(){
+    return runMfa(async()=>{
+      if(!navigator.onLine)throw Error('يتطلب التحقق اتصالاً بالإنترنت');
+      if(verifiedRequest()&&!st.session)throw Error('أكمل تسجيل الدخول لاستعادة الجلسة');
+      const current=await ensureToken(),alive=mfaScope(),client=mfaClient(alive);
+      const old={...current,user:{id:current.uid,email:current.email}};
+      const user=await client.getUser(old);let next={...old,user};
+      if(user.factors?.some(f=>f.status==='verified')){
+        if(jwtClaims(current.access_token)?.aal==='aal2'){toast('التحقق بخطوتين مفعّل لهذه الجلسة ✓');return;}
+        next=await client.stepUp(next);
+      }else{
+        if(!st.owner)throw Error('تفعيل الحماية من حساب المدير فقط');
+        if(verifiedRequest()||pending()||window.__savingDocument)throw Error('أكمل المزامنة والاستعادة قبل تفعيل الحماية');
+        if(await http('/rest/v1/rpc/mfa_guard_ready',{method:'POST',body:'{}'})!==true)throw Error('حماية الخادم ليست جاهزة — لم يتم تفعيل أي عامل');
+        const password=await mfaDialog({title:'تأكيد كلمة المرور',password:true});
+        if(password===null||!alive())throw Error('أُلغي التفعيل');
+        const fresh=await http('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email:current.email,password})},false);
+        if(!alive()||fresh?.user?.id!==current.uid)throw Error('تغيّر الحساب — أُلغي التفعيل');
+        next=await client.enroll(fresh);
+      }
+      if(!alive()||next.user?.id!==current.uid)throw Error('تغيّرت جلسة الدخول');
+      if(!setSession(next))throw Error('تعذّر حفظ الجلسة الجديدة. لا تمسح بيانات التطبيق؛ أعد تسجيل الدخول');
+      lastErr='';toast('تم التحقق بخطوتين ✓');schedule(300);
+    });
+  }
+  function bindMfaButton(el,rerender){
+    const b=$('#cMfa',el);if(!b)return;
+    b.onclick=async()=>{b.disabled=true;try{await manageMfa();}catch(e){toast(e.message,1);}finally{b.disabled=false;rerender();}};
   }
 
   // Only release demonstrably independent new cash sales after a rolled-back batch.
@@ -927,7 +1064,7 @@ const Cloud = (() => {
   async function sync(manual) {
     if (verifiedRequest()) { if(manual) toast('أكمل طلب الاستعادة المعلق أولاً',1); return; }
     versionScope();
-    if (busy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
+    if (busy || mfaBusy || window.__tabInactive || window.__savingDocument) return; // تبويب تاني هو الشغّال أو مستند قيد الحفظ
     if (configured() && !st.session && st.company && !st.owner && st.posReq && navigator.onLine) await relink(manual);
     if (!linked() || busy) return;
     if (!navigator.onLine) { lastErr = 'offline'; pill(); if (manual) toast('لا يوجد اتصال بالإنترنت — التغييرات محفوظة على الجهاز', 1); return; }
@@ -1456,7 +1593,7 @@ const Cloud = (() => {
       const creds = () => ({ email: $('[name=email]', el).value.trim(), password: $('[name=password]', el).value });
       const run = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, 1); } btn.disabled = false; };
       $('#cIn', el).onclick = e => run(e.target, async () => {
-        const c = creds(); await http('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify(c) }, false).then(setSession);
+        const c = creds(); const j=await passwordLogin(c.email,c.password); if(!setSession(j))throw Error('تعذّر حفظ جلسة الدخول');
         toast('تم تسجيل الدخول');
         // الشركة لسا محفوظة عالموبايل: منتأكد مين صاحبها (إذا المدير دخل بموبايل كان عليه نقطة بيع ← بيرجع دفتر كامل)
         if (st.company) {
@@ -1487,7 +1624,8 @@ const Cloud = (() => {
         <p><b>${gate ? '🆕 محل جديد — جرّب البرنامج مجاناً لمدة شهر' : 'شركة جديدة على السحابة'}</b>${gate ? '' : ' — سيتم رفع بياناتك الموجودة على هذا الجهاز إليها.'}</p>
         ${fields([{ k: 'cname', l: gate ? 'اسم محلك' : 'اسم الشركة', full: 1 }], { cname: gate ? '' : db.settings.company })}
         <div class="form-actions"><button class="btn pri" id="cNew">${gate ? 'ابدأ التجربة' : 'إنشاء ورفع بياناتي'}</button></div></div>
-        <div class="form-actions"><button class="btn" id="cOut">تسجيل الخروج</button></div>`);
+        <div class="form-actions"><button class="btn" id="cMfa">🔐 تأكيد رمز الدخول</button><button class="btn" id="cOut">تسجيل الخروج</button></div>`);
+      bindMfaButton(el,rerender);
       $('#cOut', el).onclick = async () => { if (await safeLogout()) { if (/^#\/(pos|sellersetup)/.test(location.hash)) route(); else rerender(); } };
       $('#cNew', el).onclick = async e => {
         const name = $('[name=cname]', el).value.trim() || (gate ? '' : 'شركتي');
@@ -1528,8 +1666,9 @@ const Cloud = (() => {
 
     wrap(`<p>الشركة: <b>${esc(st.companyName || '')}</b><br>الحساب: ${esc(st.session.email || '')}<br>آخر مزامنة: ${ago(st.lastSync)}${pending() ? ` — <b>${pending()}</b> تغيير بانتظار الرفع` : ''}</p>
       ${lastErr && lastErr !== 'offline' ? `<p class="bad">${esc(lastErr)}</p>` : ''}
-      <div class="acts"><button class="btn pri" id="cSync">🔄 مزامنة الآن</button>${st.owner ? '<button class="btn" id="cAdd">👤 إضافة مستخدم</button>' : ''}<button class="btn red" id="cOut">تسجيل الخروج</button><button class="btn red" id="cWipe">🚪 خروج وحذف البيانات من هذا الجهاز</button></div>
+      <div class="acts"><button class="btn pri" id="cSync">🔄 مزامنة الآن</button><button class="btn" id="cMfa">🔐 ${st.owner?'حماية تسجيل الدخول':'تأكيد رمز الدخول'}</button>${st.owner ? '<button class="btn" id="cAdd">👤 إضافة مستخدم</button>' : ''}<button class="btn red" id="cOut">تسجيل الخروج</button><button class="btn red" id="cWipe">🚪 خروج وحذف البيانات من هذا الجهاز</button></div>
       <p class="muted" style="margin-top:10px">التطبيق يعمل بدون إنترنت، وتُرفع التغييرات تلقائياً عند عودة الاتصال.</p>`);
+    bindMfaButton(el,rerender);
     $('#cSync', el).onclick = async () => { await sync(true); rerender(); };
     // خروج عادي: ما بيصير إلا بعد ما يرتفع كل شي (وإلا بتضيع التعديلات يلي ما ارتفعت)
     $('#cOut', el).onclick = async e => {
@@ -1566,7 +1705,7 @@ const Cloud = (() => {
   // من شاشة نقطة البيع: المدير بيدخل بإيميله ← بيرجع الموبايل دفتر كامل (ما منلمس الجلسة إلا إذا الحساب صاحب شركة)
   async function ownerSwitch(email, password) {
     if (verifiedRequest()) throw new Error('أكمل طلب الاستعادة المعلق قبل تبديل الحساب');
-    const j = await http('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify({ email, password }) }, false);
+    const j = await passwordLogin(email,password);
     const uid = j.user && j.user.id; if (!uid) throw new Error('تعذّر تسجيل الدخول');
     const { url, key } = cfg();
     const r = await fetch(url + '/rest/v1/companies?select=id,name,owner&owner=eq.' + uid + '&order=created_at', { headers: { apikey: key, Authorization: 'Bearer ' + j.access_token } });
@@ -1574,7 +1713,7 @@ const Cloud = (() => {
     if (!list.length) throw new Error('هذا الحساب ليس صاحب شركة — استخدم إيميل المدير الذي أنشأ الشركة');
     if (pending() && !list.some(c => c.id === st.company)) throw new Error('توجد عمليات لم تُرفع — لا يمكن تبديل الشركة قبل حفظها');
     if((st.privateSales||db.__salesProjection) && pending()) throw new Error('يجب رفع العمليات المعلّقة قبل تغيير الحساب');
-    setSession(j); st.posReq = null;
+    if(!setSession(j))throw Error('تعذّر حفظ جلسة الدخول'); st.posReq = null;
     const same = list.find(c => c.id === st.company);
     if(same && (st.privateSales||db.__salesProjection)) { if(pending()) throw new Error('يجب رفع العمليات المعلّقة قبل فتح دفتر المدير'); await openCompany(same); return; }
     if (same) { st.owner = true; if (st.coll) { st.coll = null; st.collSig = ''; st.lastPull = null; } saveSt(); ownerHere(); setTimeout(() => sync(), 300); return; }
@@ -1810,6 +1949,7 @@ const Cloud = (() => {
 
   // تسجيل الخروج بيمسح قائمة التعديلات يلي لسا ما ارتفعت: فما منسمح فيه إلا وهي فاضية
   function logout() {
+    if (mfaBusy) { toast('أكمل التحقق قبل تسجيل الخروج',1); return false; }
     if (verifiedRequest()) { toast('أكمل طلب الاستعادة المعلق قبل تسجيل الخروج',1); return false; }
     if (pending()) return false;
     const { url, key } = cfg();
