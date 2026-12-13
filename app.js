@@ -620,6 +620,46 @@ function engine(audit = null) {
   E.sort((a, b) => a.date.localeCompare(b.date));
   return (_eng = { entries: E, stock, moves });
 }
+// ALN-029: derive inventory carrying value from independently replayed
+// material movements, not quantity times the operational moving average.
+// Allocate each posting's rounding to its items; never absorb manual journal
+// adjustments or conceal an unresolved physical valuation discrepancy.
+function inventoryBookReview(e=engine()) {
+  const groups=new Map(), byItem=Object.create(null);
+  const direction={open:1,purchase:1,saleReturn:1,sale:-1,purchaseReturn:-1,loss:-1};
+  const problems=[];
+  for(const m of e.moves) {
+    if(m.kind==='transfer')continue;
+    const sign=direction[m.kind];
+    const key=m.kind==='open'?'open':m.kind==='loss'?'t:'+m.tref:'i:'+m.ref;
+    if(!sign||!m.item||!Number.isFinite(m.cost)||(m.kind!=='open'&&!(m.ref||m.tref))) {
+      problems.push('حركة مخزون غير صالحة للتقييم');continue;
+    }
+    if(!groups.has(key))groups.set(key,{sign,costs:new Map()});
+    const g=groups.get(key);
+    if(g.sign!==sign){problems.push('حركات متعارضة في مستند واحد: '+key);continue;}
+    g.costs.set(m.item,(g.costs.get(m.item)||0)+m.cost);
+  }
+  for(const g of groups.values()){
+    let running=0,previous=0;
+    for(const [id,cost] of [...g.costs.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)){
+      running+=cost;
+      const rounded=Math.round(r2(running)*100);
+      byItem[id]=(byItem[id]||0)+g.sign*(rounded-previous);
+      previous=rounded;
+    }
+  }
+  for(const id of Object.keys(byItem))byItem[id]/=100;
+  const total=r2(Object.values(byItem).reduce((a,v)=>a+v,0));
+  const ledger=r2(e.entries.flatMap(x=>x.lines).filter(l=>l.acc==='inventory').reduce((a,l)=>a+l.dr-l.cr,0));
+  const differences=[];
+  for(const id of new Set([...Object.keys(e.stock),...Object.keys(byItem)])){
+    const s=e.stock[id]||{qty:0,avg:0},value=byItem[id]||0,averageValue=r2(s.qty*s.avg);
+    const difference=r2(value-averageValue);
+    if(Math.abs(difference)>=0.01)differences.push({id,qty:s.qty,value,averageValue,difference});
+  }
+  return {byItem,total,ledger,unallocated:r2(ledger-total),differences,problems};
+}
 // A read-only archive of the ledger as calculated at a selected cutoff.
 // It is NOT a restore file or an automatic period close, and never modifies db.
 function periodLedgerSnapshot(through) {
