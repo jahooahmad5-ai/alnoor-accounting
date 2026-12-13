@@ -1,0 +1,20 @@
+name: R8 sealed production rehearsal
+on:
+  push:
+    branches:
+      - release/r8-production-preflight
+permissions:
+  contents: read
+jobs:
+  dryrun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/build-r8-release-dryrun.cjs
+      - run: node scripts/check-r8-release-dryrun.cjs
