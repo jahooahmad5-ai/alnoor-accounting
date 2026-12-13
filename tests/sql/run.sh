@@ -15,7 +15,8 @@ if out=$($P -f policies.test.sql 2>&1 && {
     for m in aln007-security-hardening aln008-rep-integrity aln013-shared-seq-guard aln015-document-compare-save aln015-document-batch aln015-record-batch; do
       $P -f ../../$m.sql 2>&1 || exit 1
     done
-    $P -f ../../db/r8_3_restore_fence.sql 2>&1 && $P -f restore-fence.test.sql 2>&1; }); then
+    $P -f ../../db/r8_3_restore_fence.sql 2>&1 && $P -f restore-fence.test.sql 2>&1 &&
+    $P -f ../../db/r8_4_verified_restore.sql 2>&1 && $P -f verified-restore.test.sql 2>&1; }); then
   echo "$out" | sed -n 's/.*NOTICE:  ok: /  ✓ /p'
   echo "✅ فحوصات قاعدة البيانات نجحت"
 else
