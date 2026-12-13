@@ -189,6 +189,11 @@ async function autoBackupList() {
   for (const k of ks) {
     const raw = await Store.get(k); if (!raw) continue;
     let o = null; try { o = JSON.parse(raw); } catch (e) { continue; }
+    if(!o?.db||!Array.isArray(o.db.accounts))continue;
+    if(k.startsWith('bak:update-')){
+      const ci=window.Cloud?Cloud.info():null;
+      if((o.company||null)!==(ci?.company||ci?.dataCompany||null)||(o.userId&&o.userId!==ci?.userId))continue;
+    }
     out.push({ k, at: o.at, size: raw.length, inv: (o.db.invoices || []).length, vch: (o.db.vouchers || []).length, items: (o.db.items || []).length, raw });
   }
   return out;
@@ -198,9 +203,9 @@ async function autoBackupCard(el) {
   if (!bkOk()) { el.innerHTML = window.Store && !Store.info().idb ? '<p class="muted">النسخ التلقائية تحتاج إلى تخزين IndexedDB، وهذا الجهاز لا يدعمه.</p>' : ''; return; }
   const list = await autoBackupList(); if (!el.isConnected) return;
   const row = b => {
-    const t = new Date(b.at), when = b.k === 'bak:pre' ? '↩️ قبل آخر رجوع' : '📅 ' + b.k.slice(4) + ' ' + t.toTimeString().slice(0, 5);
+    const t = new Date(b.at), when = b.k.startsWith('bak:update-') ? '🛡️ نسخة قبل التحديث — '+t.toLocaleString('ar-SY') : b.k === 'bak:pre' ? '↩️ قبل آخر رجوع' : '📅 ' + b.k.slice(4) + ' ' + t.toTimeString().slice(0, 5);
     return `<div class="bk-row"><div><b>${when}</b><br><small class="muted">${b.inv} فاتورة، ${b.vch} سند، ${b.items} مادة — ${mbTxt(b.size)}</small></div>
-      <div class="acts"><button class="btn" data-bk="back" data-k="${b.k}">↩️ رجوع</button><button class="btn" data-bk="dl" data-k="${b.k}">⬇️</button></div></div>`;
+      <div class="acts"><button class="btn" data-bk="back" data-k="${b.k}" ${b.k.startsWith('bak:update-')?'hidden disabled':''}>↩️ رجوع</button><button class="btn" data-bk="dl" data-k="${b.k}">⬇️</button></div></div>`;
   };
   el.innerHTML = `<p style="margin-top:12px"><b>🗓 النسخ التلقائية على هذا الجهاز</b> <small class="muted">(نسخة كل يوم، آخر ${AUTO_DAYS} أيام)</small></p>` +
     (list.length ? list.map(row).join('') : '<p class="muted">لا توجد بعد — تُنشأ أول نسخة الآن.</p>');
@@ -212,6 +217,7 @@ async function autoBackupCard(el) {
       const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
       return;
     }
+    if(it.k.startsWith('bak:update-')){toast('نسخة التحديث للتنزيل والمراجعة فقط — لا تستبدل الدفتر بها',1);return;}
     const label = it.k === 'bak:pre' ? 'الحالة التي كانت قبل آخر استرجاع' : 'يوم ' + it.k.slice(4);
     if (!confirm(`سيعود كل شيء كما كان ${label}:\n${it.inv} فاتورة، ${it.vch} سند، ${it.items} مادة.\n\n${window.Cloud && Cloud.info().company ? 'لشركة مرتبطة: استعادة طارئة على الخادم للمالك فقط، وتُعزل العمليات غير المرفوعة على الأجهزة الأخرى.' : 'يُستبدل دفتر هذا الجهاز فقط.'}\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها)\n\nمتابعة؟`)) return;
     b.disabled = true;

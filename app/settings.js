@@ -228,20 +228,38 @@ try {
   localStorage.setItem('daftar_ver', APP_VERSION);
 } catch (e) { /* */ }
 
+// A worker update must not interrupt an active accounting operation.
+function safeUpdateReload({blocked,flush,reload}) {
+  let running=false,reloaded=false;
+  return async function attempt() {
+    if(running||reloaded)return false;
+    running=true;
+    try {
+      if(blocked())return false;
+      if((await flush())===false||blocked())return false;
+      reloaded=true;reload();return true;
+    } catch(e) {return false;}
+    finally {running=false;}
+  };
+}
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
-  // عند وصول نسخة جديدة: إعادة تحميل الصفحة مرة واحدة لتظهر التحديثات
-  let reloaded = false; const hadCtrl = !!navigator.serviceWorker.controller;
-  // ما منعمل إعادة تحميل وإنت عم تكتب فاتورة أو قيد — منستنى لتطلع منها
-  const busyNow = () => window.__savingDocument || /^#\/(invoice|entry|voucher)\//.test(location.hash) || $('#dlg').open;
-  const doReload = async () => {
-    if (reloaded) return;
-    if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true });
-    if (window.Store && (await Store.flush()) === false) return;
-    if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true });
-    reloaded = true; location.reload();
+  const hadCtrl=!!navigator.serviceWorker.controller;
+  const blocked=()=>{
+    if(window.__tabInactive||window.__savingDocument||!window.Cloud||!window.Store||
+       /^#\/(invoice|entry|voucher)\//.test(location.hash)||document.querySelector('dialog[open]'))return true;
+    const c=Cloud.info();
+    return !!(c.busy||c.pending||c.reviewPending||c.recoveryPending||c.verifiedRestorePending);
   };
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadCtrl) return; doReload(); });
+  const apply=safeUpdateReload({blocked,flush:()=>Store.flush(),reload:()=>location.reload()});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if(!hadCtrl||document.getElementById('safeUpdateBtn'))return;
+    const b=document.createElement('button');b.id='safeUpdateBtn';b.type='button';b.className='btn pri';
+    b.textContent='⬆️ تحديث متاح — احفظ عملك ثم اضغط هنا';
+    b.style.cssText='display:block;margin:8px auto';
+    b.onclick=async()=>{b.disabled=true;if(!(await apply())){b.disabled=false;toast('أكمل الحفظ والمزامنة وأغلق المستندات المفتوحة قبل التحديث',1);}};
+    document.body.prepend(b);
+  });
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 let deferredPrompt = null;

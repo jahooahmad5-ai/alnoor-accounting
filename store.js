@@ -44,7 +44,23 @@ const Store = (() => {
       if (d[k] !== undefined && !Array.isArray(d[k])) throw new Error('invalid ' + k);
     }
   }
-  async function init() {
+  // A local rescue copy, never a cloud restore. Do not copy session secrets.
+  async function checkpointBeforeUpdate(raw, release, io) {
+    if (raw == null || !release) return null;
+    const from = io.version();
+    if (from === release) return null;
+    const stateText = io.cloud();
+    const state = stateText == null ? {} : JSON.parse(stateText);
+    if (!state || typeof state !== 'object' || Array.isArray(state)) throw Error('invalid cloud state');
+    const k = 'bak:update-' + io.unique();
+    const snapshot = JSON.stringify({at:io.now(), company:state.company || state.dataCompany || null,
+      userId:state.session?.uid || null, fromVersion:from || 'unknown', toVersion:release,
+      db:JSON.parse(raw)});
+    await io.put(k, snapshot);
+    if (await io.get(k) !== snapshot) throw Error('update checkpoint verification failed');
+    return k;
+  }
+  async function init(release) {
     let ls = null, lsError = null; try { ls = localStorage.getItem(KEY); } catch (e) { lsError = e; }
     validate(ls);
     try {
@@ -53,6 +69,13 @@ const Store = (() => {
       let s = await get(KEY);
       if (lsError) throw lsError;
       validate(s);
+      // Confirm the checkpoint before any ledger migration or application code.
+      await checkpointBeforeUpdate(ls || s, release, {
+        version:()=>localStorage.getItem('daftar_ver'),
+        cloud:()=>localStorage.getItem('daftar-cloud-v1'),
+        unique:()=>Date.now()+'-'+crypto.randomUUID(),
+        now:()=>Date.now(), put, get
+      });
       // بيانات بـ localStorage = يا أول نقل، يا نسخة أحدث كتبها إصدار قديم: هي يلي منعتمدها
       if (ls) {
         // Preserve the IndexedDB copy if a legacy/emergency copy differs.
@@ -66,7 +89,7 @@ const Store = (() => {
       ok = false; lastErr = String(e && e.message || e);
       // An unavailable IndexedDB may contain the only current copy.
       // Do not start a blank database or prefer an unverified fallback.
-      if (window.indexedDB || lsError) throw e;
+      if (window.indexedDB || lsError || (ls && release && localStorage.getItem('daftar_ver') !== release)) throw e;
       boot = ls;
     }
   }
@@ -105,8 +128,8 @@ const Store = (() => {
     try { const e = await navigator.storage.estimate(); return { used: e.usage || 0, quota: e.quota || 0 }; } catch (e) { return null; }
   }
   // تحميل باقي ملفات البرنامج بعد ما تجهز البيانات: بتنزل كلها سوا (أسرع)، بس بتشتغل بالترتيب (async = false)
-  function start(files, done) {
-    init().then(() => {
+  function start(files, done, release) {
+    init(release).then(() => {
       let left = files.length;
       const one = () => { if (--left === 0 && done) done(); };
       if (!left) { if (done) done(); return; }
@@ -120,7 +143,7 @@ const Store = (() => {
       if (app) app.style.display = 'none';
       const box = document.createElement('div');
       box.style.cssText = 'max-width:520px;margin:40px auto;padding:24px;text-align:center';
-      box.textContent = '⚠️ تعذّر قراءة بيانات المحاسبة. أُوقف البرنامج لحماية بياناتك. لا تمسح بيانات المتصفح. أعد فتح التطبيق أو تواصل مع المدير.';
+      box.textContent = '⚠️ تعذّر قراءة البيانات أو تأكيد نسخة الإنقاذ قبل التحديث. أُوقف البرنامج لحماية بياناتك. لا تمسح بيانات المتصفح. أعد فتح التطبيق أو تواصل مع المدير.';
       const retry = document.createElement('button');
       retry.textContent = 'إعادة المحاولة'; retry.onclick = () => location.reload();
       box.appendChild(document.createElement('br')); box.appendChild(retry);
