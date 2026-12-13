@@ -23,7 +23,6 @@ jobs:
       PGPORT: 5432
       PGUSER: postgres
       PGPASSWORD: postgres
-      PG_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +33,9 @@ jobs:
           set -euo pipefail
           test "$PGHOST" = localhost
           test "$PGUSER" = postgres
+          PG_CONTAINER=$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}')
+          test -n "$PG_CONTAINER"
+          test "$(printf '%s\n' "$PG_CONTAINER" | wc -l)" -eq 1
           createdb r8_legacy
           createdb r8_candidate
           createdb r8_recovery
