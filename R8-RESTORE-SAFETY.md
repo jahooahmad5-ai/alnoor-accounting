@@ -16,3 +16,6 @@ Independent QA reported server isolation passed, but a raw exported A ledger was
 
 ## R-2 notification containment
 A representative now receives a persistent, company/user-scoped notice when a formerly visible own invoice or voucher disappears during a verified private projection refresh or an explicit tombstone / complete-scope reconciliation. Unsynchronized records and stock-only documents are excluded. Notice metadata is persisted before removal and contains record keys only; the display does not claim that a restore occurred. Acknowledgement is durable. This does not replace a server-issued restore event or cover devices that never had the removed record. Full generation protocol and physical device checks still required.
+
+## Regression test reconciliation
+The first R8.2 full browser run reported 210 pass / 2 fail. Both failed assertions expected the old destructive cloud-linked reset or local snapshot restore to succeed. They are replaced by explicit linked-denial tests (unchanged live/disk/rescue and no writes) and separate local-only successful reset, restore and undo tests. No production code is loosened. Results are pending until the new commit completes CI.

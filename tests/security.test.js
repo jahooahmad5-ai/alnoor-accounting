@@ -64,21 +64,52 @@ module.exports = [
     },
   },
   {
-    name: '«بيانات تجريبية» انشالت (كانت بتستبدل كل شي)، و«مسح كل البيانات» بدو كلمة «مسح» وبياخد نسخة قبل',
+    name: 'R8.2: linked reset is blocked even after typing confirmation; data and disk remain unchanged',
     fn: async base => {
-      const p = await page(base, { cloud: OWNER, hash: '#/settings' });
-      await p.evaluate(async () => { db.items.push({ id: 'real1', name: 'مادة حقيقية' }); save(); await Cloud.sync(true); });
-      p.cloud.pushed.length = 0;
-      assert.strictEqual(await p.$('[data-act=demo]'), null);
-      // بلا كلمة «مسح» ما بينمسح شي
-      await p.evaluate(() => { window.confirm = () => true; window.prompt = () => 'لا'; });
-      await p.click('[data-act=reset]'); await p.waitForTimeout(300);
-      assert.strictEqual(await p.evaluate(() => db.items.some(i => i.id === 'real1')), true, 'البيانات الحقيقية لازم تضل');
-      // مسح الكل (بعد التأكيد) ← في نسخة «قبل آخر رجوع»
-      await p.evaluate(() => { window.prompt = () => 'مسح'; });
-      await p.click('[data-act=reset]'); await p.waitForTimeout(500);
-      const pre = await p.evaluate(async () => JSON.parse(await Store.get('bak:pre')).db.items.map(i => i.id));
-      assert.deepStrictEqual(pre, ['real1']);
+      const p=await page(base,{cloud:OWNER,hash:'#/settings'});
+      try {
+        await p.waitForFunction(()=>booted&&!Cloud.info().busy);
+        await p.evaluate(async()=>{db.items.push({id:'real1',name:'synthetic item'});if(!(await save())||!(await Store.flush()))throw Error('fixture save');});
+        await p.evaluate(()=>Cloud.sync(true));
+        await p.waitForFunction(()=>!Cloud.info().busy&&Cloud.info().pending===0);
+        const snapshot=()=>p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+        const before=await snapshot();
+        p.cloud.pushed.length=0;
+        assert.strictEqual(await p.$('[data-act=demo]'),null);
+        await p.evaluate(()=>{window.confirm=()=>true;window.prompt=()=> 'لا';});
+        await p.click('[data-act=reset]');
+        assert.deepStrictEqual(await snapshot(),before);
+        await p.evaluate(()=>{window.prompt=()=> 'مسح';});
+        await p.click('[data-act=reset]');
+        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
+        assert.deepStrictEqual(await snapshot(),before);
+        assert.strictEqual(p.cloud.pushed.length,0);
+        assert.deepStrictEqual(p.errors,[]);
+      }finally{await p.context().close();}
+    },
+  },
+  {
+    name: 'R8.2: local-only reset requires typed confirmation and a verified rescue snapshot',
+    fn: async base => {
+      const p=await page(base,{cloud:{url:'https://local-only.invalid',dirty:{}},hash:'#/settings',device:{serviceWorkers:'block'}});
+      try{
+        await p.waitForFunction(()=>booted&&Store.info().idb&&!Cloud.info().configured&&!Cloud.info().company&&!needLogin());
+        await p.evaluate(async()=>{db.items.push({id:'real1',name:'synthetic item'});if(!(await save())||!(await Store.flush()))throw Error('fixture save');});
+        const snapshot=()=>p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+        const before=await snapshot();
+        assert.strictEqual(await p.$('[data-act=demo]'),null);
+        await p.evaluate(()=>{window.confirm=()=>true;window.prompt=()=> 'لا';});
+        await p.click('[data-act=reset]');
+        assert.deepStrictEqual(await snapshot(),before);
+        await p.evaluate(()=>{window.prompt=()=> 'مسح';});
+        await p.click('[data-act=reset]');
+        await p.waitForFunction(()=>db.items.length===0&&!window.__savingDocument&&location.hash==='#/');
+        const after=await snapshot();
+        assert.strictEqual(after.live,after.disk);
+        assert.strictEqual(JSON.stringify(JSON.parse(after.pre).db),before.live);
+        assert.strictEqual(p.cloud.pushed.length,0);
+        assert.deepStrictEqual(p.errors,[]);
+      }finally{await p.context().close();}
     },
   },
   {

@@ -33,24 +33,57 @@ module.exports = [
     },
   },
   {
-    name: 'النسخ الأوتوماتيكية: آخر 7 أيام، رجوع لنسخة بيوصل للسحابة، وتراجع عن الرجوع',
+    name: 'R8.2: automatic backups retain seven days; linked restore cannot change local or remote ledger',
     fn: async base => {
-      const p = await page(base, { cloud: OWNER });
-      await p.evaluate(async () => {
-        await autoBackup();
-        for (let i = 1; i <= 10; i++) { const d = new Date(Date.now() - i * 864e5);
-          await Store.put('bak:' + isoLocal(d), JSON.stringify({ at: d.getTime(), db: { ...db, items: Array.from({ length: i }, (_, k) => ({ id: 'o' + k, name: 'قديمة' })) } })); }
-        db.items.push({ id: 'new1', name: 'جديدة' }); save(); await Store.flush();
-      });
-      await p.go('#/settings'); await p.waitForTimeout(800);
-      assert.strictEqual(await p.locator('#autoBk .bk-row').count(), 7);
-      p.cloud.pushed.length = 0;
-      await p.locator('#autoBk [data-bk=back]').nth(3).click(); await p.waitForTimeout(2500);
-      assert.strictEqual(await p.evaluate(() => db.items.length), 3);
-      assert.ok(p.cloud.pushed.some(x => x.id === 'new1' && x.deleted), 'المادة الجديدة لازم تنمسح من السحابة كمان');
-      await p.go('#/settings'); await p.waitForTimeout(800);
-      await p.locator('#autoBk .bk-row', { hasText: 'قبل آخر رجوع' }).locator('[data-bk=back]').click(); await p.waitForTimeout(500);
-      assert.deepStrictEqual(await p.evaluate(() => db.items.map(i => i.id)), ['new1']);
+      const p=await page(base,{cloud:OWNER});
+      try{
+        await p.waitForFunction(()=>booted&&!Cloud.info().busy);
+        await p.evaluate(async()=>{
+          await autoBackup();
+          for(let i=1;i<=10;i++){const d=new Date(Date.now()-i*864e5);
+            await Store.put('bak:'+isoLocal(d),JSON.stringify({at:d.getTime(),company:backupCompany(),db:{...db,items:Array.from({length:i},(_,k)=>({id:'o'+k,name:'old'}))}}));}
+          await autoBackup();
+          db.items.push({id:'new1',name:'new'});if(!(await save())||!(await Store.flush()))throw Error('fixture save');
+        });
+        await p.evaluate(()=>Cloud.sync(true));
+        await p.waitForFunction(()=>!Cloud.info().busy&&Cloud.info().pending===0);
+        await p.go('#/settings');
+        await p.waitForFunction(()=>document.querySelectorAll('#autoBk .bk-row').length===7);
+        const snapshot=()=>p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
+        const before=await snapshot();
+        p.cloud.pushed.length=0;
+        await p.locator('#autoBk [data-bk=back]').nth(3).click();
+        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('موقوفان مؤقتاً'));
+        assert.deepStrictEqual(await snapshot(),before);
+        assert.strictEqual(p.cloud.pushed.length,0);
+        assert.strictEqual(await p.locator('#autoBk [data-bk=dl]').count(),7);
+        assert.deepStrictEqual(p.errors,[]);
+      }finally{await p.context().close();}
+    },
+  },
+  {
+    name: 'R8.2: local-only automatic snapshot restore and undo preserve data without cloud writes',
+    fn:async base=>{
+      const p=await page(base,{cloud:{url:'https://local-only.invalid',dirty:{}},device:{serviceWorkers:'block'}});
+      try{
+        await p.waitForFunction(()=>booted&&Store.info().idb&&!Cloud.info().configured&&!Cloud.info().company&&!needLogin());
+        const day=await p.evaluate(async()=>{
+          const d=new Date(Date.now()-3*864e5),day=isoLocal(d);
+          await Store.put('bak:'+day,JSON.stringify({at:d.getTime(),company:null,db:{...db,items:[{id:'old1',name:'old'}]}}));
+          db.items=[{id:'new1',name:'new'}];if(!(await save())||!(await Store.flush()))throw Error('fixture save');
+          return day;
+        });
+        await p.go('#/settings');
+        await p.locator('#autoBk [data-bk=back][data-k="bak:'+day+'"]').click();
+        await p.waitForFunction(()=>db.items.length===1&&db.items[0].id==='old1'&&!window.__savingDocument&&location.hash==='#/');
+        assert.strictEqual(await p.evaluate(async()=>JSON.stringify(db)===await Store.get('daftar-db-v1')),true);
+        await p.go('#/settings');
+        await p.locator('#autoBk [data-bk=back][data-k="bak:pre"]').click();
+        await p.waitForFunction(()=>db.items.length===1&&db.items[0].id==='new1'&&!window.__savingDocument&&location.hash==='#/');
+        assert.strictEqual(await p.evaluate(async()=>JSON.stringify(db)===await Store.get('daftar-db-v1')),true);
+        assert.strictEqual(p.cloud.pushed.length,0);
+        assert.deepStrictEqual(p.errors,[]);
+      }finally{await p.context().close();}
     },
   },
   {
