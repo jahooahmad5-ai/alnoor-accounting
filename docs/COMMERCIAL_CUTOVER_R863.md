@@ -23,3 +23,6 @@ PASS 1–3 on actual legacy 7.62: offline reload, failed verified worker install
 
 ## Browser run 49156383621
 PASS 1–3 repeated, first 7.71 offline navigation completed. Second reload aborted calc.js and root navigation and timed out; no pageerror. Root cause not yet proven. The test had treated Cloud and route booted as full script readiness even though calc.js is loaded last by Store.start. Require Calc and complete document state before saving and reopening, leave loopback requests unintercepted (non-loopback DNS blocked and external routing denied), and require both reload and closed-tab reopening with exact new financial metrics. No app/runtime changes. PASS 4 remains pending.
+
+## Browser run 49156568372
+PASS 1–4, including reload and closed-tab reopening after new offline sale. No runtime fix was needed: the full-bootstrap wait and loopback routing correction fixed the test. Added sealed A→B→A real app rollback rehearsal using synthetic B version of same runtime; preserve post-A sale and B sale, exact checkpoints and balances/stock. It does not certify downgrade to 7.62 or cloud schema rollback. CI pending. Production remains HOLD.

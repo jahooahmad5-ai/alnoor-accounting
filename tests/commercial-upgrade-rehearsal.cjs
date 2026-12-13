@@ -12,12 +12,42 @@ const old=new Map([...list[1].matchAll(/'([^']+)'/g)].map(m=>['/'+m[1],git(m[1])
 // Disable cloud in old app; retain its actual accounting and storage code.
 old.set('/config.js',Buffer.from('window.DAFTAR_CLOUD={url:"",key:""};'));
 const current=makeFixture();
+const crypto=require('node:crypto');
+const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+const sri=b=>'sha256-'+crypto.createHash('sha256').update(b).digest('base64');
+// B is the same tested runtime with a synthetic distinct version.
+// Exercise real application storage and sealed worker rollback, not a
+// downgrade to legacy 7.62 (which cannot speak the restore fence protocol).
+const Bversion='7.71.1-rehearsal',Bid=sha(current.manifest.id+'-synthetic-B');
+const replaceId=s=>s.replaceAll(current.manifest.id,Bid);
+const Bassets=new Map([...current.assets].map(([p,b])=>[replaceId(p),b]));
+const Bapp='/release-assets/'+Bid+'/app.js';
+const origApp=Bassets.get(Bapp);
+const nextApp=Buffer.from(origApp.toString().replace("const APP_VERSION = '7.71';","const APP_VERSION = '"+Bversion+"';"));
+assert.notEqual(sha(origApp),sha(nextApp));
+Bassets.set(Bapp,nextApp);
+let Bhtml=replaceId(Bassets.get('/index.html').toString()).replaceAll(sri(origApp),sri(nextApp)).replace("}, '7.71');","}, '"+Bversion+"');");
+assert.ok(Bhtml.includes("}, '"+Bversion+"');"));
+Bassets.set('/index.html',Buffer.from(Bhtml));
+const Bmanifest={id:Bid,assets:{}};
+for(const p of Object.keys(current.manifest.assets)){
+  const next=replaceId(p);
+  const k=next==='/'?'/index.html':next==='/print/'?'/print/index.html':next;
+  Bmanifest.assets[next]=sha(Bassets.get(k));
+}
+Bassets.set('/sw.js',Buffer.from(current.assets.get('/sw.js').toString().replace(/const RELEASE_MANIFEST = .*;/,'const RELEASE_MANIFEST = '+JSON.stringify(Bmanifest)+';')));
+
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2','.ico':'image/x-icon'};
 const badPath='/release-assets/'+current.manifest.id+'/app.js';
 let phase='legacy',brokenRequests=0;
 const server=http.createServer((q,r)=>{
  const p=new URL(q.url,'http://127.0.0.1').pathname;
  if(phase==='broken'&&p===badPath){brokenRequests++;r.writeHead(503,{'Cache-Control':'no-store'});return r.end('synthetic interrupted download');}
+ if(phase==='B'){
+   const k=p.endsWith('/')?p+'index.html':p,body=Bassets.get(k);
+   if(!body){r.writeHead(404);return r.end();}
+   r.writeHead(200,{'Content-Type':types[path.extname(k)]||'application/octet-stream','Cache-Control':'no-store'});return r.end(body);
+ }
  if(phase!=='legacy')return serveFixture(q,r);
  const file=p.endsWith('/')?p+'index.html':p,body=old.get(file);
  if(!body){r.writeHead(404);return r.end();}
@@ -47,13 +77,13 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
     page.on('response',r=>{if(r.status()>=400)trace.push(r.status()+' '+r.url());});
   }
   observe(p);
-  async function offlineReopen(label){
+  async function offlineReopen(label,version='7.71'){
     const previous=await p.evaluate(()=>performance.timeOrigin);
     try{
       // The load event also waits for non-accounting resources. Require an
       // actual new committed navigation, then full dynamic application boot.
       await p.reload({waitUntil:'domcontentloaded',timeout:20000});
-      await waitBoot(p,'7.71');
+      await waitBoot(p,version);
       await p.waitForFunction(t=>performance.timeOrigin!==t,previous);
       assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
       assert.equal(await p.evaluate(()=>navigator.onLine),false);
@@ -134,6 +164,48 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   assert.equal((await stored(p)).invoices.length,2);
   assert.deepEqual(errors,[]);
   console.log('PASS 4: new offline sale survives real 7.71 reload; previous sale retained');
-  console.log('PASS local commercial browser rehearsal; cloud migration and safe rollback remain separate gates.');
+  // Update from the sealed A package to B, record new work, and roll back
+  // only the executable package. Never restore an earlier ledger.
+  const checkpoints=()=>p.evaluate(async()=>Promise.all((await Store.keys('bak:update-')).map(async k=>JSON.parse(await Store.get(k)))));
+  async function switchBundle(next,version){
+    await ctx.setOffline(false);phase=next;
+    await p.evaluate(async()=>{
+      const reg=await navigator.serviceWorker.getRegistration();
+      await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('controllerchange timeout')),20000);
+        navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);resolve();},{once:true});
+        reg.update().catch(reject);
+      });
+    });
+    // The safe-update UI must be offered; use it, do not erase storage.
+    await p.locator('#safeUpdateBtn').waitFor({timeout:20000});
+    await p.locator('#safeUpdateBtn').click();
+    await waitBoot(p,version);
+    assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
+  }
+  const Aledger=await stored(p);
+  await switchBundle('B',Bversion);
+  assert.deepEqual(await p.evaluate(metrics),post);
+  assert.ok((await checkpoints()).some(x=>x.fromVersion==='7.71'&&x.toVersion===Bversion&&JSON.stringify(x.db)===JSON.stringify(Aledger)));
+  await ctx.setOffline(true);
+  await p.evaluate(async()=>{
+    db.invoices.push({...db.invoices.find(x=>x.id==='upgrade-sale'),id:'during-B-sale',no:3,created:4,lines:[{item:'upgrade-item',qty:1,price:30}]});
+    db.seq.sale=3;
+    if(!(await save())||!(await Store.flush()))throw Error('B save failed');
+  });
+  await offlineReopen('B new sale',Bversion);
+  const Bledger=await stored(p),Bmetrics=await p.evaluate(metrics);
+  assert.equal(Bmetrics.qty,6);assert.equal(Bledger.invoices.length,3);
+  assert.deepEqual(Bmetrics.ids,['after-upgrade-sale','during-B-sale','upgrade-sale']);
+  await switchBundle('current','7.71');
+  assert.deepEqual(await p.evaluate(metrics),Bmetrics);
+  assert.ok((await checkpoints()).some(x=>x.fromVersion===Bversion&&x.toVersion==='7.71'&&JSON.stringify(x.db)===JSON.stringify(Bledger)));
+  for(const key of ['accounts','items','invoices','vouchers','seq'])assert.deepEqual((await stored(p))[key],Bledger[key]);
+  await ctx.setOffline(true);await offlineReopen('after rollback');
+  assert.deepEqual(await p.evaluate(metrics),Bmetrics);
+  assert.equal((await stored(p)).invoices.length,3);
+  assert.deepEqual(errors,[]);
+  console.log('PASS 5: real sealed A-B-A application rollback preserves newer offline invoice, balances, stock and rescue');
+  console.log('PASS local commercial browser rehearsal; real cloud schema and legacy downgrade remain separate gates.');
  }finally{if(ctx)await ctx.close();if(browser)await browser.close();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
