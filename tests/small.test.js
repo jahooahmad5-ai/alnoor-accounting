@@ -192,9 +192,14 @@ module.exports = [
       const onDisk = ['app.js', ...fs.readdirSync(path.join(root, 'app')).filter(f => f.endsWith('.js')).map(f => 'app/' + f)];
       const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
       const inHtml = [...html.matchAll(/'((?:app\/)?[\w]+\.js)\?v=/g)].map(m => m[1]).filter(f => f === 'app.js' || f.startsWith('app/'));
-      const inSw = [...sw.match(/const FILES = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]).filter(f => f === 'app.js' || f.startsWith('app/'));
+      const built=require('./release-fixture').makeFixture();
+      const prefix='/release-assets/'+built.manifest.id+'/';
+      const inSw=Object.keys(built.manifest.assets).filter(p=>p.startsWith(prefix)).map(p=>p.slice(prefix.length)).filter(f=>f==='app.js'||f.startsWith('app/'));
+      const boot=JSON.parse(built.assets.get('/index.html').toString('utf8').match(/Store\.start\((\[[^\]]+\]), function/)[1]);
+      const builtOrder=boot.map(a=>a.src.slice(prefix.length)).filter(f=>f==='app.js'||f.startsWith('app/'));
       assert.deepStrictEqual([...inHtml].sort(), [...onDisk].sort(), 'كل ملف بمجلد app/ لازم ينحط بـ index.html');
-      assert.deepStrictEqual(inSw, inHtml, 'sw.js لازم يكون فيه نفس الملفات (حتى يشتغل البرنامج بلا نت)');
+      assert.deepStrictEqual([...inSw].sort(), [...inHtml].sort(), 'قائمة البصمات لازم تشمل كل ملفات البرنامج');
+      assert.deepStrictEqual(builtOrder,inHtml,'حزمة النشر تحافظ على ترتيب الإقلاع');
       assert.strictEqual(inHtml[0], 'app.js'); assert.strictEqual(inHtml[inHtml.length - 1], 'app/settings.js', 'ملف الإقلاع لازم يكون آخر واحد');
     },
   },

@@ -144,7 +144,7 @@ const Store = (() => {
       if (app) app.style.display = 'none';
       const box = document.createElement('div');
       box.style.cssText = 'max-width:520px;margin:40px auto;padding:24px;text-align:center';
-      box.textContent = '⚠️ تعذّر قراءة البيانات أو تأكيد نسخة الإنقاذ قبل التحديث. أُوقف البرنامج لحماية بياناتك. لا تمسح بيانات المتصفح. أعد فتح التطبيق أو تواصل مع المدير.';
+      box.textContent = '⚠️ تعذّر قراءة بيانات المحاسبة أو تأكيد نسخة الإنقاذ قبل التحديث. أُوقف البرنامج لحماية بياناتك. لا تمسح بيانات المتصفح. أعد فتح التطبيق أو تواصل مع المدير.';
       const retry = document.createElement('button');
       retry.textContent = 'إعادة المحاولة'; retry.onclick = () => location.reload();
       box.appendChild(document.createElement('br')); box.appendChild(retry);

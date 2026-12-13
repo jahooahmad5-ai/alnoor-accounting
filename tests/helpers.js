@@ -7,21 +7,13 @@ const { chromium } = require('playwright');
 const { MOCK_ORIGINS, testCloudSource, testConfigSource, versionedMock } = require('./qa-mock');
 
 const ROOT = path.join(__dirname, '..');
+const {makeFixture,serveFixture}=require('./release-fixture');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
 function serve() {
   return new Promise(res => {
-    const srv = http.createServer((q, r) => {
-      let f = decodeURIComponent(q.url.split('?')[0]); if (f.endsWith('/')) f += 'index.html';
-      const p = path.join(ROOT, f);
-      if (!p.startsWith(ROOT) || !fs.existsSync(p)) { r.writeHead(404); return r.end(); }
-      r.writeHead(200, { 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream' });
-      // Only the loopback test server serves transformed configuration. The repository
-      // source, static deployment build and production endpoint are never modified.
-      if(f==='/cloud.js') return r.end(testCloudSource(fs.readFileSync(p,'utf8')));
-      if(f==='/config.js') return r.end(testConfigSource());
-      fs.createReadStream(p).pipe(r);
-    });
+    makeFixture();
+    const srv = http.createServer(serveFixture);
     srv.listen(0, '127.0.0.1', () => res({ srv, url: `http://127.0.0.1:${srv.address().port}/index.html` }));
   });
 }
@@ -138,6 +130,8 @@ async function page(base, state = {}) {
   p.cloud = cloud;
   await p.goto(base + (state.hash || '#/'));
   await p.waitForFunction(() => window.Cloud && typeof route === 'function', null, { timeout: 15000 });
+  // Do not disconnect until the real built worker has verified its whole release.
+  await p.waitForFunction(()=>!!navigator.serviceWorker.controller,null,{timeout:15000});
   await p.waitForTimeout(400);
   p.text = async sel => (await p.locator(sel || '#view').innerText()).replace(/\s+/g, ' ');
   p.go = async h => { await p.evaluate(x => { location.hash = x; }, h); await p.waitForTimeout(350); };

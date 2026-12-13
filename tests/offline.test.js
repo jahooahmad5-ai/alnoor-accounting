@@ -7,20 +7,18 @@ const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 const { ROOT } = require('./helpers');
+const {makeFixture,serveFixture}=require('./release-fixture');
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
 // سيرفر لحاله بيقدر «يعلّق» (ما بيرد أبداً) متل راوتر بلا إنترنت
 function hangServer() {
   return new Promise(res => {
+    makeFixture();
     const s = { hang: false, socks: new Set() };
     s.srv = http.createServer((q, r) => {
       if (s.hang) return;
-      let f = decodeURIComponent(q.url.split('?')[0]); if (f.endsWith('/')) f += 'index.html';
-      const p = path.join(ROOT, f);
-      if (!p.startsWith(ROOT) || !fs.existsSync(p)) { r.writeHead(404); return r.end(); }
-      r.writeHead(200, { 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream' });
-      fs.createReadStream(p).pipe(r);
+      serveFixture(q,r);
     });
     s.srv.on('connection', k => { s.socks.add(k); k.on('close', () => s.socks.delete(k)); });
     s.stop = () => { s.socks.forEach(k => k.destroy()); s.srv.close(); };
@@ -38,7 +36,7 @@ async function check(sub, opened, before) {
     const url = s.base + sub;
     // أول فتحة بالنت: بينحفظ البرنامج بالكاش
     await p.goto(url);
-    await p.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 15000 }).catch(() => {});
+    await p.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 15000 });
     await p.reload();
     await p.waitForFunction(opened, null, { timeout: 15000 });
     await p.waitForTimeout(800);
@@ -68,7 +66,7 @@ module.exports = [
     name: 'البرنامج (ونقطة البيع) بيفتح من الكاش: النت معلّق (واي فاي بلا إنترنت) أو مقطوع كلياً',
     fn: async () => {
       const keys = await check('', () => window.Cloud && document.querySelector('#view').children.length > 0);
-      assert.ok(keys.some(k => k.startsWith('daftar-v')), keys.join());
+      assert.ok(keys.some(k => k.startsWith('alnoor-release-')), keys.join());
     },
   },
   {
