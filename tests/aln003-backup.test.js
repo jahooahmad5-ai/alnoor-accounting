@@ -72,12 +72,33 @@ module.exports = [
       const p=await ownerPage(base);
       try {
         const fixture=await sample(p);
+        await p.waitForFunction(()=>!Cloud.info().busy);
         await p.evaluate(async d=>{db=d;if(!(await save())||!(await Store.flush()))throw new Error('fixture save failed');},fixture);
         const expected=await p.evaluate(snapshot);
         assert.equal(expected.stock['qa-item'].qty,8);
+        await p.evaluate(()=>Cloud.sync(true));
+        await p.waitForFunction(()=>Cloud.info().pending===0&&!Cloud.info().busy);
+        await p.context().setOffline(true);
         await p.evaluate(async()=>{db.invoices=[];db.vouchers=[];db.settings.company='QA later state';if(!(await save())||!(await Store.flush()))throw new Error('later state save failed');});
         const later=await p.evaluate(()=>JSON.parse(JSON.stringify(db)));
+        // A connected company must not replace unsent work. First prove the
+        // new safeguard refuses a restore, then drain the queue and retry.
+        assert.ok(await p.evaluate(()=>Cloud.info().pending>0),'fixture must have pending operations');
+        const beforeBlocked=await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')}));
         await settings(p);
+        await upload(p,fixture);
+        await p.waitForFunction(()=>document.getElementById('toast').textContent.includes('عمليات معلّقة أو مراجعة غير مكتملة'));
+        assert.deepEqual(await p.evaluate(async()=>({live:JSON.stringify(db),disk:await Store.get('daftar-db-v1'),pre:await Store.get('bak:pre')})),beforeBlocked);
+        await p.context().setOffline(false);
+        for(let i=0;i<5;i++){
+          await p.waitForFunction(()=>!Cloud.info().busy);
+          await p.evaluate(()=>Cloud.sync(true));
+          if(!(await p.evaluate(()=>Cloud.info().pending)))break;
+        }
+        await p.waitForFunction(()=>Cloud.info().pending===0&&!Cloud.info().busy);
+        await settings(p);
+        // Select the same file again; reset the input to trigger change.
+        await p.locator('#imp').setInputFiles([]);
         await upload(p,fixture);
         await p.waitForFunction(()=>db.invoices.some(i=>i.id==='qa-invoice')&&!window.__savingDocument&&location.hash==='#/');
         assert.deepEqual(await p.evaluate(snapshot),expected);
