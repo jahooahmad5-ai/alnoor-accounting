@@ -1,9 +1,32 @@
 // Release-isolated offline worker. QA build injects a verified manifest.
 const RELEASE_MANIFEST = null;
-const PREFIX='alnoor-release-', COMPLETE='/__alnoor_complete__';
+const PREFIX='alnoor-release-', COMPLETE='/__alnoor_complete__', MANIFEST='/__alnoor_manifest__';
 const cacheName=id=>PREFIX+id;
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
 const absolute=p=>new URL(p,self.location.origin).href;
+const sha=async r=>hex(await crypto.subtle.digest('SHA-256',await r.clone().arrayBuffer()));
+const manifestText=m=>JSON.stringify({id:m.id,assets:m.assets});
+async function sealRelease(c,m){
+ const raw=manifestText(m),meta=new Response(raw);
+ const seal=m.id+':'+await sha(meta);
+ await c.put(absolute(MANIFEST),meta);
+ await c.put(absolute(COMPLETE),new Response(seal));
+}
+async function historicalManifest(c,id){
+ try{
+   const marker=await c.match(absolute(COMPLETE)),meta=await c.match(absolute(MANIFEST));
+   if(!marker||!meta||!marker.ok||!meta.ok||marker.redirected||meta.redirected)return null;
+   if(await marker.text()!==id+':'+await sha(meta))return null;
+   const m=JSON.parse(await meta.text());
+   if(m?.id!==id||!m.assets||typeof m.assets!=='object'||Array.isArray(m.assets)||
+      !Object.prototype.hasOwnProperty.call(m.assets,'/'))return null;
+   return m;
+ }catch(e){return null;}
+}
+async function hasCurrentSeal(c,m){
+ const cached=await historicalManifest(c,m.id);
+ return !!cached&&manifestText(cached)===manifestText(m);
+}
 async function verifiedResponse(url,expected){
  const r=await fetch(absolute(url),{cache:'no-store',redirect:'error'});
  if(!r.ok||r.redirected||r.type!=='basic')throw Error('Release asset unavailable: '+url);
@@ -31,7 +54,7 @@ function ensureRelease(m){
        if(await matches(await c.match(absolute(p)),h))continue;
        await c.put(absolute(p),await verifiedResponse(p,h));
      }
-     await c.put(absolute(COMPLETE),new Response(m.id));
+     await sealRelease(c,m);
    }catch(e){
      // A failed fresh install must not leave a partial release. During a
      // repair, preserve all previously cached usable files and never delete
@@ -73,24 +96,31 @@ async function releaseFetch(req,m){
    try{
      if((await caches.keys()).includes(name)){
        const c=await caches.open(name);
-       const marker=await c.match(absolute(COMPLETE));
+       const sealed=await hasCurrentSeal(c,m);
        const r=await c.match(absolute(p));
-       if(marker&&await matches(r,expected))return r;
+       if(sealed&&await matches(r,expected))return r;
      }
      // Missing file, corrupt file, missing marker or evicted cache:
      // revalidate the entire release, fetching only the defective entries.
      await ensureRelease(m);
      const c=await caches.open(name),r=await c.match(absolute(p));
-     if(await c.match(absolute(COMPLETE))&&await matches(r,expected))return r;
+     if(await hasCurrentSeal(c,m)&&await matches(r,expected))return r;
    }catch(e){/* Offline, incorrect server bytes or storage failure. Fail closed. */}
    return unavailable();
  }
- // Old releases may use their previously completed exact cache only.
- // Never attempt repair with the current release's manifest or URLs.
- if(!(await caches.keys()).includes(name))return unavailable();
- const c=await caches.open(name);
- if(!await c.match(absolute(COMPLETE)))return unavailable();
- return await c.match(absolute(p))||unavailable();
+ // Historical files must match the sealed manifest saved during their
+ // verified installation. Legacy caches without it fail closed.
+ // Never use a newer release's manifest, or repair via a mutable network URL.
+ try{
+   if(!(await caches.keys()).includes(name))return unavailable();
+   const c=await caches.open(name),id=name.slice(PREFIX.length);
+   const historical=await historicalManifest(c,id);
+   if(!historical||!Object.prototype.hasOwnProperty.call(historical.assets,p))return unavailable();
+   const expected=historical.assets[p];
+   if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected))return unavailable();
+   const r=await c.match(absolute(p));
+   return await matches(r,expected)?r:unavailable();
+ }catch(e){return unavailable();}
 }
 self.addEventListener('fetch',e=>{
  const req=e.request;
