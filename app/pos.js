@@ -77,7 +77,7 @@ const waBadge = d => (d && d.waSent && !d.waSkip ? ' <small title="أُرسلت 
 const waCaption = (kind, d) => {
   const t = kind === 'invoices' ? (INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع';
   const amt = kind === 'invoices' ? invTotals(d).net : num(d.amount);
-  return `${waHead()}\n${t} رقم ${d.no}${repTag(d)} — ${fmt(amt)} ${docSym(d)}\nشكراً لتعاملكم معنا 🌹`;
+  return `${waHead()}\n${t} رقم ${documentDisplayNo(d)} — ${fmt(amt)} ${docSym(d)}\nشكراً لتعاملكم معنا 🌹`;
 };
 async function waSendDoc(kind, d, onSent) {
   const a = waPartyOf(kind, d);
@@ -183,7 +183,7 @@ function rejectsBar() {
   bar.style.top = y + 'px';
   bar.innerHTML = `<b>⚠️ ${n === 1 ? 'في تعديل من المندوب ما انقبل' : `في ${n} تعديلات من المندوب ما انقبلت`} — شوفه وقرّر</b><div><button class="btn pri">افتح</button></div>`;
 }
-const rejDocName = (kind, d) => (kind === 'invoices' ? INV_TYPES[d.type] || 'فاتورة' : d.type === 'receipt' ? 'سند قبض' : 'سند دفع') + ' رقم ' + d.no;
+const rejDocName = (kind, d) => (kind === 'invoices' ? INV_TYPES[d.type] || 'فاتورة' : d.type === 'receipt' ? 'سند قبض' : 'سند دفع') + ' رقم ' + documentDisplayNo(d);
 // مقارنة: النسخة يلي عندك ↔ تعديل المندوب (بس الخانات يلي تغيّرت)
 function rejDiff(kind, a, b) {
   const nm = id => { const x = id && acc(id); return x ? x.name : (id ? '؟' : '—'); };
@@ -242,7 +242,7 @@ V.outbox = (id, q, view) => {
   const list = outboxDocs();
   const row = ({ kind, d }, i) => {
     const a = waPartyOf(kind, d), amt = kind === 'invoices' ? invTotals(d).net : num(d.amount);
-    return `<div class="card ob-row"><div><b>${kind === 'invoices' ? esc(INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع'} رقم ${esc(d.no)}</b> — ${esc(a ? a.name : '؟')}<br>
+    return `<div class="card ob-row"><div><b>${kind === 'invoices' ? esc(INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع'} رقم ${esc(documentDisplayNo(d))}</b> — ${esc(a ? a.name : '؟')}<br>
       <small class="muted">${esc(d.date)} · ${fmt(amt)} ${esc(docSym(d))}${d.rep ? ' · مندوب: ' + esc(d.rep) : ''}${a && a.phone ? '' : ' · <span class="bad">لا يوجد رقم للزبون</span>'}</small></div>
       <div class="acts"><button class="btn wa${i ? '' : ' pri'}" data-act="send" data-id="${i}">📤 إرسال</button><button class="btn" data-act="skip" data-id="${i}" title="تخطّي دون إرسال">✕</button></div></div>`;
   };
@@ -263,10 +263,10 @@ const stashText = x => {
   for (const d of x.docs) {
     const sym = d.cur === 'fx' ? x.fx : x.cur;
     if (d.kind === 'invoices') {
-      L.push(`🧾 ${INV_TYPES[d.type] || 'فاتورة'} رقم ${d.no} — ${d.date} — ${x.names[d.party] || 'زبون عام'} — ${d.pay === 'cash' ? 'نقدي' : 'آجل'}`);
+      L.push(`🧾 ${INV_TYPES[d.type] || 'فاتورة'} رقم ${documentDisplayNo(d)} — ${d.date} — ${x.names[d.party] || 'زبون عام'} — ${d.pay === 'cash' ? 'نقدي' : 'آجل'}`);
       (d.lines || []).forEach(l => L.push(`   • ${(x.names[l.item] || 'مادة') + (l.vn ? ` (${l.vn})` : '')}: ${fmt(l.qty)} × ${fmt(l.price)} = ${fmt(num(l.qty) * num(l.price))}`));
       L.push(`   *الصافي: ${fmt(invTotals(d).net)} ${sym}*`);
-    } else L.push(`📥 سند ${d.type === 'receipt' ? 'قبض' : 'دفع'} رقم ${d.no} — ${d.date} — ${x.names[d.acc] || ''}: *${fmt(d.amount)} ${sym}*`);
+    } else L.push(`📥 سند ${d.type === 'receipt' ? 'قبض' : 'دفع'} رقم ${documentDisplayNo(d)} — ${d.date} — ${x.names[d.acc] || ''}: *${fmt(d.amount)} ${sym}*`);
   }
   return L.join('\n');
 };
