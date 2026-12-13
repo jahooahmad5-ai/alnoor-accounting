@@ -105,9 +105,7 @@ V.settings = (id, q, view) => {
         const d = JSON.parse(r.result);
         if (!validBackup(d)) throw 0;
         if (!confirm('سيتم استبدال كل البيانات الحالية بالنسخة المختارة. متابعة؟')) return;
-        if (!canSaveDocument() || !(await snapshotPre())) return;
-        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } };
-        if (await saveConfirmed()) { toast('تمت الاستعادة'); go('#/'); }
+        if (await replaceLedgerSafely(d)) { toast('تمت الاستعادة'); go('#/'); }
       } catch (err) { toast('الملف غير صالح', 1); }
     };
     r.readAsText(f);
@@ -138,8 +136,7 @@ V.settings = (id, q, view) => {
       const cloud = !!(window.Cloud && Cloud.info().company);
       if (!confirm('مسح كل البيانات نهائياً؟' + (cloud ? '\n\n⚠️ أنت متصل بالسحابة: ستُحذف بيانات الشركة من السحابة ومن كل الأجهزة (وجهاز المندوب)!' : ''))) return;
       if (prompt('اكتب كلمة: مسح') !== 'مسح') return;
-      if (!canSaveDocument() || !(await snapshotPre())) return;
-      db = seed(); if (await saveConfirmed()) { toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/'); }
+      if (await replaceLedgerSafely(seed())) { toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/'); }
     },
   });
 };
