@@ -17,3 +17,6 @@ Release STOP on any lost/duplicate document, balance mismatch, isolation failure
 
 ## Packaging result and browser rehearsal
 Commercial packaging run 49155688862 succeeded: 53 verified manifest paths, 21 bootstrap scripts, fake origin/API, temporary output deleted. Added actual legacy git baseline 7.62 browser → failed new worker installation → 7.71 on same isolated origin, with offline local ledger, account rollups/stock/totals, exact update checkpoint and new offline invoice. This does not test real cloud or production schema, and is pending until CI reports results. The rehearsal branch has deployment disabled; no live changes.
+
+## Browser run 49156064763
+PASS 1–3 on actual legacy 7.62: offline reload, failed verified worker install preserves old ledger, successful upgrade preserves financial metrics and exact rescue. First 7.71 offline reload and durable save passed before line 96; second reload timed out waiting for the browser load event. PASS 4 not certified. New navigation checks require DOMContentLoaded, new document time origin, actual full boot, controlling worker, offline state, and unchanged original/new ledger assertions, with request and error diagnostics. No accounting or deployed code changed. Pending rerun.

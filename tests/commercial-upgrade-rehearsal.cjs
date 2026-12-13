@@ -36,7 +36,31 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   await ctx.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort('blockedbyclient'));
   await ctx.addInitScript(()=>{if(!sessionStorage.getItem('commercial-init')){sessionStorage.setItem('commercial-init','1');if(!localStorage.getItem('daftar-cloud-v1'))localStorage.setItem('daftar-cloud-v1',JSON.stringify({url:'https://local-only.invalid',dirty:{}}));}});
   let p=await ctx.newPage();
-  const errors=[];p.on('pageerror',e=>errors.push(e.message));
+  const errors=[],trace=[],pending=new Map();
+  function observe(page){
+    page.on('pageerror',e=>errors.push(e.message));
+    page.on('request',r=>pending.set(r,r.method()+' '+r.url()));
+    page.on('requestfinished',r=>pending.delete(r));
+    page.on('requestfailed',r=>{pending.delete(r);trace.push('failed '+r.url()+' '+r.failure()?.errorText);});
+    page.on('response',r=>{if(r.status()>=400)trace.push(r.status()+' '+r.url());});
+  }
+  observe(p);
+  async function offlineReopen(label){
+    const previous=await p.evaluate(()=>performance.timeOrigin);
+    try{
+      // The load event also waits for non-accounting resources. Require an
+      // actual new committed navigation, then full dynamic application boot.
+      await p.reload({waitUntil:'domcontentloaded',timeout:20000});
+      await waitBoot(p,'7.71');
+      await p.waitForFunction(t=>performance.timeOrigin!==t,previous);
+      assert.equal(await p.evaluate(()=>!!navigator.serviceWorker.controller),true);
+      assert.equal(await p.evaluate(()=>navigator.onLine),false);
+      console.log('Offline navigation '+label+': app booted under worker');
+    }catch(e){
+      console.error('Offline navigation failed '+label,JSON.stringify({pending:[...pending.values()],trace:trace.slice(-40),errors}));
+      throw e;
+    }
+  }
   await p.goto(origin+'/#/');
   await waitBoot(p,'7.62');
   await p.waitForFunction(()=>!!navigator.serviceWorker.controller,null,{timeout:20000});
@@ -78,22 +102,23 @@ const stored=async p=>p.evaluate(async()=>JSON.parse(await Store.get('daftar-db-
   await p.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update();}).catch(e=>{if(!/Execution context was destroyed|navigation/i.test(e.message))throw e;});
   await p.waitForFunction(async id=>(await caches.keys()).includes('alnoor-release-'+id)&&!!(await (await caches.open('alnoor-release-'+id)).match(location.origin+'/__alnoor_complete__')),current.manifest.id,{timeout:30000});
   // Close the old tab after writes are flushed; keep the exact same profile.
-  await p.close();p=await ctx.newPage();p.on('pageerror',e=>errors.push(e.message));
+  await p.close();pending.clear();p=await ctx.newPage();observe(p);
   await p.goto(origin+'/#/');await waitBoot(p,'7.71');
+  await p.waitForFunction(()=>!!navigator.serviceWorker.controller,null,{timeout:20000});
   assert.deepEqual(await p.evaluate(metrics),beforeMetrics);
   const rescue=await p.evaluate(async()=>{const ks=await Store.keys('bak:update-');return Promise.all(ks.map(async k=>JSON.parse(await Store.get(k))));});
   assert.ok(rescue.some(x=>x.toVersion==='7.71'&&JSON.stringify(x.db)===JSON.stringify(before)),'exact pre-upgrade rescue missing');
   const after=await stored(p);
   for(const key of ['accounts','items','invoices','vouchers'])assert.deepEqual(after[key],before[key],key+' changed during upgrade');
   console.log('PASS 3: actual 7.62 to 7.71, ledger metrics and durable rescue preserved');
-  await ctx.setOffline(true);await p.reload();await waitBoot(p,'7.71');
+  await ctx.setOffline(true);await offlineReopen('before new invoice');
   assert.deepEqual(await p.evaluate(metrics),beforeMetrics);
   await p.evaluate(async()=>{
     db.invoices.push({...db.invoices.find(x=>x.id==='upgrade-sale'),id:'after-upgrade-sale',no:2,created:3,lines:[{item:'upgrade-item',qty:1,price:30}]});
     db.seq.sale=2;
     if(!(await save())||!(await Store.flush()))throw Error('post-upgrade save failed');
   });
-  await p.reload();await waitBoot(p,'7.71');
+  await offlineReopen('after new invoice');
   const post=await p.evaluate(metrics);
   assert.equal(post.qty,7);assert.deepEqual(post.ids,['after-upgrade-sale','upgrade-sale']);
   assert.equal((await stored(p)).invoices.length,2);
