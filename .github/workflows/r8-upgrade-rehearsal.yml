@@ -23,6 +23,7 @@ jobs:
       PGPORT: 5432
       PGUSER: postgres
       PGPASSWORD: postgres
+      PG_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,8 +67,8 @@ jobs:
             done
           }
           snapshot r8_legacy > /tmp/r8-before.txt
-          pg_dump -Fc -d r8_legacy -f /tmp/r8-pre.dump
-          pg_restore --exit-on-error -d r8_candidate /tmp/r8-pre.dump
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -d r8_legacy > /tmp/r8-pre.dump
+          docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d r8_candidate < /tmp/r8-pre.dump
           snapshot r8_candidate > /tmp/r8-copied.txt
           diff -u /tmp/r8-before.txt /tmp/r8-copied.txt
           echo 'PASS 1: actual legacy database backup and restore, core rows identical'
@@ -108,8 +109,8 @@ jobs:
           reset role;
           SQL
           snapshot r8_candidate > /tmp/r8-postwrite.txt
-          pg_dump -Fc -d r8_candidate -f /tmp/r8-post.dump
-          pg_restore --exit-on-error -d r8_recovery /tmp/r8-post.dump
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -d r8_candidate > /tmp/r8-post.dump
+          docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d r8_recovery < /tmp/r8-post.dump
           snapshot r8_recovery > /tmp/r8-recovered.txt
           diff -u /tmp/r8-postwrite.txt /tmp/r8-recovered.txt
           echo 'PASS 5: actual upgraded database backup/restore preserves newer writes'
