@@ -97,8 +97,8 @@ const Cloud = (() => {
     }
     if (!Object.keys(st.dirty).length) return;
     // موبايل المدير: ما منكتب فوق فاتورة/سند تعدّل أو انحذف من جهاز تاني بعد آخر مرة شفناه
-    if (st.owner) await guard(Object.keys(st.dirty));
-    const keys = Object.keys(st.dirty); if (!keys.length) { if (st.owner) await sendRejects(); return; }
+    const hold = st.owner ? await guard(Object.keys(st.dirty)) : new Set();
+    const keys = Object.keys(st.dirty).filter(k => !hold.has(k)); if (!keys.length) { if (st.owner) await sendRejects(); return; }
     const cur = recs(), sent = {};
     const rows = keys.map(k => {
       const i = k.indexOf('/'), kind = k.slice(0, i), id = k.slice(i + 1);
@@ -155,8 +155,11 @@ const Cloud = (() => {
     }
     return out;
   }
+  // بيرجّع المستندات يلي لازم تستنى (تعارض بمستند مفتوح هلق للتعديل: ما منغيّره من تحت إيدك ولا منرفعه — بعد ما تطلع منه)
   async function guard(keys) {
-    const want = {};
+    const want = {}, hold = new Set();
+    const ed = location.hash.match(/^#\/(invoice|voucher)\/([^?]+)/);
+    const open = ed ? (ed[1] === 'invoice' ? 'invoices/' : 'vouchers/') + decodeURIComponent(ed[2]) : '';
     for (const k of keys) {
       const i = k.indexOf('/'), kind = k.slice(0, i);
       if (!st.force[k] && GUARD.includes(kind)) (want[kind] = want[kind] || []).push(k.slice(i + 1));
@@ -172,6 +175,7 @@ const Cloud = (() => {
         if (!r.deleted && r.data && ((mine && same(mine, r.data)) || (own && same(own, r.data)))) { st.seen[k] = r.updated_at; delete st.mine[k]; continue; } // نفس الشي، أو هي رفعتنا نحنا
         const theirs = r.deleted || !r.data ? null : cleanDoc(kind, r.data, r.id);
         if (!r.deleted && r.data && !theirs) continue; // نسخة السحابة تالفة: نسختنا بتصلّحها
+        if (k === open) { hold.add(k); continue; }
         queueReject({ kind, id: r.id, data: mine ? JSON.parse(JSON.stringify(mine)) : null, deleted: !mine }, OTHER);
         if (!theirs) { if (ix >= 0) arr.splice(ix, 1); }
         else if (ix >= 0) { const o = arr[ix]; Object.keys(o).forEach(f => delete o[f]); Object.assign(o, theirs); }
@@ -179,12 +183,12 @@ const Cloud = (() => {
         delete st.dirty[k]; delete st.mine[k]; st.seen[k] = r.updated_at; hits++;
       }
     }
-    if (!hits) return 0;
+    if (!hits) return hold;
     try { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(DBKEY, j); } catch (e) { /* */ }
     _eng = null; _acc = null; snap = recs(); saveSt();
     toast(`⚠️ ${hits} فاتورة/سند تعدّل أو انحذف من جهاز آخر وأنت بلا إنترنت — بقيت النسخة الأحدث، وتعديلك محفوظ في «تعديلات لم تُقبل» لتقرّر`, 1);
     if (typeof refreshView === 'function') setTimeout(refreshView, 0);
-    return hits;
+    return hold;
   }
   // مرة وحدة بعد التحديث: منسجّل نسخة كل الفواتير والسندات يلي عنا (حتى يشتغل الفحص فوق على المستندات القديمة كمان)
   async function seenBackfill() {

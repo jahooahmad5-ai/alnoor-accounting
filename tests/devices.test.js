@@ -163,4 +163,23 @@ module.exports = [
       assert.strictEqual(S.rej.length, 1);
     },
   },
+  {
+    name: 'التعارض بفاتورة مفتوحة هلق للتعديل: ما بتتغيّر من تحت إيدك ولا بترتفع — بينحل أول ما تطلع منها',
+    fn: async base => {
+      const S = sharedCloud(), A = await device(base, S), B = await device(base, S);
+      await setup(A, B);
+      await offline(B, true);
+      await B.evaluate(() => { db.invoices.find(x => x.id === 'x1').lines[0].qty = 12; save(); });
+      await A.evaluate(() => { db.invoices.find(x => x.id === 'x1').discount = 1000; save(); });
+      await sync(A);
+      await B.go('#/invoice/x1');
+      await offline(B, false); await sync(B);
+      assert.deepStrictEqual(await inv(B), { qty: 12, discount: 0, bal: 12000 }, 'ما تغيّرت وهي مفتوحة');
+      assert.strictEqual(S.rows.get('invoices/x1').data.discount, 1000, 'وما انكتب فوق السحابة');
+      assert.deepStrictEqual(S.rej, []);
+      await B.evaluate(() => { leaveGuard = null; }); await B.go('#/invoices'); await sync(B);
+      assert.deepStrictEqual(await inv(B), { qty: 10, discount: 1000, bal: 9000 });
+      assert.strictEqual(S.rej.length, 1);
+    },
+  },
 ];
