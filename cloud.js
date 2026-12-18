@@ -219,6 +219,7 @@ const Cloud = (() => {
     const o = { ...d, no: nOr(d.no), created: nOr(d.created), cur: d.cur || 'base', rate: d.cur === 'fx' ? nOr(d.rate) : '' };
     if ('rep' in d) { if (d.rep == null || d.rep === '') delete o.rep; else o.rep = txt(d.rep, 60); }
     if ('note' in d) o.note = txt(d.note, 500);
+    if ('prevNo' in d) { const pn = nOr(d.prevNo, NaN); if (Number.isFinite(pn)) o.prevNo = pn; else delete o.prevNo; }
     ['waReq', 'waSent', 'waSkip'].forEach(k => { if (k in d) o[k] = nOr(d[k]); });
     if (kind === 'invoices') {
       if (!['sale', 'purchase', 'saleReturn', 'purchaseReturn'].includes(d.type) || !['cash', 'credit'].includes(d.pay) || !Array.isArray(d.lines)) return null;
@@ -418,14 +419,14 @@ const Cloud = (() => {
       if (!st.owner) forcePull = await collCheck();
       if (st.coll && (forcePull || !st.collFullAt || Date.now() - st.collFullAt > 6e5 || manual)) st.lastPull = null;
       // وإنت جوّا فاتورة أو قيد (أو نافذة مفتوحة) منرفع شغلك بس وما منلمس شي — منكمّل التنزيل لما تطلع
-      let changed = false;
-      if (manual || forcePull || !editingNow()) { changed = await pull() || forcePull; pullLater = false; await fixDupNumbers(); }
+      let changed = false, renum = 0;
+      if (manual || forcePull || !editingNow()) { changed = await pull() || forcePull; pullLater = false; renum = await fixDupNumbers(); }
       else pullLater = true;
       st.lastSync = Date.now(); lastErr = ''; saveSt();
       if (forcePull) { const d = $('#dlg'); if (d.open) d.close(); route(); } // صار/ما عاد محصّل: شاشة جديدة
       else if (changed) refreshView();
       if (st.owner) { posNotify(); rejFetch(); repSeenFetch(); if (typeof waOutboxBar === 'function') waOutboxBar(); if (!pullLater) cloudBackup(); } // النسخة بعد ما ننزّل كل شي (مش وإنت جوّا فاتورة)
-      if (manual) toast('تمت المزامنة ✓');
+      if (manual && !renum) toast('تمت المزامنة ✓'); // رسالة تغيير الرقم أهم — ما منغطّي عليها
     } catch (e) {
       lastErr = e.message;
       if (manual) toast('فشلت المزامنة: ' + e.message, 1);
@@ -773,24 +774,27 @@ const Cloud = (() => {
     const fixed = [];
     for (const kind of ['invoices', 'vouchers', 'entries']) {
       const groups = {};
-      for (const d of db[kind]) { const k = seqKey(d, kind) + '#' + d.no; (groups[k] = groups[k] || []).push(d); }
+      for (const d of db[kind]) { if (d.no == null || d.no === '') continue; const k = seqKey(d, kind) + '#' + d.no; (groups[k] = groups[k] || []).push(d); }
       for (const k in groups) {
         const g = groups[k]; if (g.length < 2) continue;
-        const local = g.filter(d => d.nl).sort((a, b) => num(b.created) - num(a.created));
-        // منخلّي واحد (يلي رقمه من السيرفر، أو الأقدم) ومنغيّر رقم الباقي المحليين
-        const keep = g.find(d => !d.nl) || local[local.length - 1];
-        for (const d of local) {
-          if (d === keep) continue;
+        const byAge = (a, b) => num(a.created) - num(b.created) || String(a.id).localeCompare(String(b.id));
+        const server = g.filter(d => !d.nl).sort(byAge), local = g.filter(d => d.nl).sort(byAge);
+        // منخلّي واحد (الأقدم يلي رقمه من السيرفر، وإلا الأقدم من المحليين) ومنغيّر رقم الباقي المحليين.
+        // وأرقام مكررة بلا علامة (نسخ قديمة، أو جلسة كانت منتهية): موبايل المدير بيصلّحها كمان، وبيحفظ الرقم القديم
+        const keep = server[0] || local[0];
+        for (const d of g) {
+          if (d === keep || (!d.nl && !st.owner)) continue;
           let n = 0;
           const sk = seqKey(d, kind);
           try { n = num(await http('/rest/v1/rpc/take_no', { method: 'POST', body: JSON.stringify({ p_company: st.company, p_key: sk, p_min: num(db.seq[sk]) }) })); } catch (e) { /* */ }
           if (!n) continue;
-          const old = d.no; d.no = n; delete d.nl; db.seq[sk] = Math.max(num(db.seq[sk]), n);
+          const old = d.no; if (!d.nl && !d.prevNo) d.prevNo = old; d.no = n; delete d.nl; db.seq[sk] = Math.max(num(db.seq[sk]), n);
           fixed.push(`${kind === 'invoices' ? 'فاتورة' : kind === 'vouchers' ? 'سند' : 'قيد'} ${old} ← ${n}`);
         }
       }
     }
-    if (fixed.length) { save(); toast('🔢 تم تغيير رقم مكرر (أُنشئ دون إنترنت): ' + fixed.join('، '), 1); }
+    if (fixed.length) { save(); toast('🔢 تم تغيير رقم مكرر: ' + fixed.join('، '), 1); }
+    return fixed.length;
   }
 
   /* ---------- نسخة احتياطية يومية على السحابة (لصاحب الشركة) ----------

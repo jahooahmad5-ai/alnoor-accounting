@@ -154,11 +154,13 @@ function save() {
 const nextNo = k => (db.seq[k] = (db.seq[k] || 0) + 1);
 // رقم مستند جديد: المحجوز من السيرفر (ما بيتكرر بين الأجهزة)، وإذا ما في (بلا نت) رقم محلي معلّم (nl) بيتصلّح إذا تكرر
 const linkedCloud = () => !!(window.Cloud && Cloud.info().linked);
+// الجهاز تابع لشركة على السحابة (حتى لو الجلسة منتهية هلق): الرقم المحلي ممكن يتكرر مع جهاز تاني، فمنعلّمه
+const cloudCompany = () => { if (!window.Cloud) return false; const i = Cloud.info(); return !!(i.linked || (i.configured && i.company)); };
 function newNo(k) {
   const n = window.Cloud && Cloud.take ? Cloud.take(k) : 0;
   if (n) { db.seq[k] = Math.max(num(db.seq[k]), n); return { no: n }; }
   const o = { no: nextNo(k) };
-  if (linkedCloud()) { o.nl = 1; setTimeout(() => Cloud.reserve(k), 300); }
+  if (cloudCompany()) { o.nl = 1; if (linkedCloud()) setTimeout(() => Cloud.reserve(k), 300); }
   return o;
 }
 const reserveNo = k => { if (window.Cloud && Cloud.reserve) Cloud.reserve(k); };

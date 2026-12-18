@@ -54,7 +54,7 @@ V.voucher = (id, q, view) => {
       <button type="button" class="${!isR ? 'on' : ''}" data-act="type" data-id="payment">📤 سند دفع</button>
     </div>`}
     <div class="vp-card">
-      <div class="vp-top"><span class="vp-no">${orig ? `رقم <b>${esc(no)}</b>` : `<b>${custMode ? 'دفعة جديدة' : 'سند جديد'}</b>`}</span><input name="date" type="date" value="${esc(v.date)}" aria-label="التاريخ" required></div>
+      <div class="vp-top"><span class="vp-no">${orig ? `رقم <b>${esc(no)}</b>${orig.prevNo ? ` <small>(كان ${esc(orig.prevNo)})</small>` : ''}` : `<b>${custMode ? 'دفعة جديدة' : 'سند جديد'}</b>`}</span><input name="date" type="date" value="${esc(v.date)}" aria-label="التاريخ" required></div>
       <small class="vp-lbl">${custMode ? 'الزبون' : isR ? 'استلمنا من' : 'دفعنا إلى'}</small>
       <div class="vp-acc">
         <button type="button" class="vp-name" data-act="pick">${a ? `<i>${esc((a.name || '؟').trim().charAt(0))}</i><span>${esc(a.name)}</span>` : `<i>👤</i><span class="muted">${custMode ? 'اختر الزبون…' : 'اختر الحساب…'}</span>`}</button>

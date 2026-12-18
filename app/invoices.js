@@ -157,7 +157,7 @@ V.invoice = (id, q, view) => {
   const mqPos = INV_MQ;
   const paySeg = `<div class="pay-seg" role="group" aria-label="طريقة الدفع"><button type="button" data-act="payset" data-id="cash">${ico('cash')} نقدي</button><button type="button" data-act="payset" data-id="credit">${ico('clock')} آجل</button></div>`;
   const isSaleNew = inv.type === 'sale' && !orig;
-  view.innerHTML = '<div class="pos-lay"><div class="pos-main">' + head(INV_TYPES[inv.type] + (orig ? ` رقم ${esc(orig.no)}${repTagH(orig)}` : ' جديدة' + (isSeller() ? ` — مندوب: ${esc(myRep())}` : '')),
+  view.innerHTML = '<div class="pos-lay"><div class="pos-main">' + head(INV_TYPES[inv.type] + (orig ? ` رقم ${esc(orig.no)}${orig.prevNo ? ` <small class="muted">(كان ${esc(orig.prevNo)})</small>` : ''}${repTagH(orig)}` : ' جديدة' + (isSeller() ? ` — مندوب: ${esc(myRep())}` : '')),
     `${orig ? `<button class="btn wa" data-act="wa">واتساب</button><button class="btn" data-act="receipt">🧾 إيصال</button><button class="btn" data-act="print">🖨 طباعة</button><button class="btn red" data-act="del">حذف</button><a class="btn" href="#/invoices">رجوع</a>` : ''}`) + `
 
   ${orig && q.saved ? `<div class="saved-ok">✅ الفاتورة رقم ${esc(orig.no)} محفوظة — ${orig.lines.length} مادة، ${fmt(orig.lines.reduce((s, l) => s + num(l.qty), 0))} قطعة</div>` : ''}

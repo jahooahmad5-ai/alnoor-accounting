@@ -166,4 +166,40 @@ module.exports = [
       assert.strictEqual(await verdict(p, '#/report/trial'), 'الميزان متوازن ✓');
     },
   },
+  {
+    name: 'الترقيم: الرقم المحلي بيتعلّم حتى لو جلسة السحابة منتهية (هيك بيتصلّح إذا تكرر)',
+    fn: async b => {
+      const a = await page(b, { cloud: { ...OWNER } });
+      const on = await a.evaluate(() => { Cloud.take = () => 0; return newNo('sale'); });
+      const x = await page(b, { cloud: { ...OWNER, session: null } });
+      const off = await x.evaluate(() => { Cloud.take = () => 0; return newNo('sale'); });
+      const n = await page(b, { cloud: null });
+      const none = await n.evaluate(() => newNo('sale'));
+      assert.deepStrictEqual([on.nl, off.nl, none.nl], [1, 1, undefined], 'جهاز بلا سحابة ما في داعي يعلّم');
+    },
+  },
+  {
+    name: 'الترقيم: رقمين مكررين بلا علامة (من نسخ قديمة) — موبايل المدير بيعطي الأحدث رقم جديد وبيحفظ القديم، والمندوب ما بيلمسهن',
+    fn: async b => {
+      const mk = () => {
+        db.invoices.push({ id: 'old27', type: 'sale', no: 27, date: today(), pay: 'credit', party: 'c1', cur: 'base', rate: '', lines: [{ item: 'it1', qty: 1, price: 1000 }], discount: 0, created: 1 },
+          { id: 'new27', type: 'sale', no: 27, date: today(), pay: 'credit', party: 'c2', cur: 'base', rate: '', lines: [{ item: 'it1', qty: 2, price: 1000 }], discount: 0, created: 2 });
+        save();
+      };
+      const r = await page(b, { cloud: REP, ls: { daftar_rep_name: 'محمد' } });
+      await base(r); await r.evaluate(mk);
+      await r.evaluate(() => Cloud.sync(true)); await r.waitForTimeout(300);
+      assert.deepStrictEqual(await r.evaluate(() => db.invoices.map(i => i.no)), [27, 27], 'المندوب ما بيغيّر أرقام المدير');
+      const p = await page(b, { cloud: OWNER });
+      await base(p); await p.evaluate(mk);
+      p.cloud.counter = 40;
+      await p.evaluate(() => { const t = toast; window.__toasts = []; toast = (m, x) => { __toasts.push(m); t(m, x); }; });
+      await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(300);
+      const st = await p.evaluate(() => db.invoices.map(i => [i.id, i.no, i.prevNo || '']));
+      assert.deepStrictEqual(st, [['old27', 27, ''], ['new27', 41, 27]]);
+      assert.ok((await p.evaluate(() => __toasts)).some(m => /تم تغيير رقم مكرر: فاتورة 27 ← 41/.test(m)));
+      await p.go('#/invoice/new27');
+      assert.match(await p.text('h1'), /رقم 41 \(كان 27\)/);
+    },
+  },
 ];
