@@ -334,7 +334,8 @@ function engine() {
     if (inv.type === 'sale') { add(party, net, 0); add('sales', 0, net); add('cogs', cost, 0); add('inventory', 0, cost); }
     else if (inv.type === 'saleReturn') { add('sales', net, 0); add(party, 0, net); add('inventory', cost, 0); add('cogs', 0, cost); }
     else if (inv.type === 'purchase') { add('inventory', net, 0); add(party, 0, net); }
-    else if (inv.type === 'purchaseReturn') { add(party, net, 0); add('inventory', 0, cost); add('cogs', 0, net - cost); }
+    // مرتجع الشراء: الفرق من المبلغين بعد التقريب (كان كل واحد يتقرّب لحاله والقيد يختل بقرش)
+    else if (inv.type === 'purchaseReturn') { const n2 = r2(net), c2 = r2(cost); add(party, n2, 0); add('inventory', 0, c2); add('cogs', 0, n2 - c2); }
     E.push({ id: 'inv-' + inv.id, no: inv.no, date: inv.date, desc: label + (inv.party ? ' — ' + accName(inv.party) : '') + fxNote(inv), src: 'invoice', ref: inv.id, lines: L });
   }
 

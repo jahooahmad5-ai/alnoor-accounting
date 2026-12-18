@@ -163,6 +163,7 @@ V.invoice = (id, q, view) => {
   ${orig && q.saved ? `<div class="saved-ok">✅ الفاتورة رقم ${esc(orig.no)} محفوظة — ${orig.lines.length} مادة، ${fmt(orig.lines.reduce((s, l) => s + num(l.qty), 0))} قطعة</div>` : ''}
   ${negN ? `<div class="draft-note">🛒 أُضيفت ${negN} مادة كميتها بالسالب، كل منها بالكمية الناقصة وبسعر الشراء، وبتاريخ ${esc(inv.date)} (قبل أول عملية بيع لها) ليكون الربح صحيحاً. اختر المورد وطريقة الدفع ثم اضغط حفظ.</div>` : ''}
   <div class="inv-count-d">القطع: <b id="cntPcs">0</b></div>
+  ${orig && sideSale && orig.pay === 'credit' && isWalkin(orig.party) ? `<div id="wkCreditNote" class="dirty-note">⚠️ هذه فاتورة آجلة مسجّلة على «${WALKIN_NAME}» — اختر الزبون الصحيح ثم احفظ. لن تتحوّل إلى نقدي من تلقاء نفسها.</div>` : ''}
   <div id="dirtyNote" class="dirty-note" hidden>⚠️ توجد تغييرات على هذه الفاتورة <b>لم تُحفظ بعد</b> — اضغط «💾 حفظ التعديلات» في الأسفل</div>
   ${restored ? (orig ? '<div class="draft-note">↩️ استُعيدت التعديلات غير المحفوظة على هذه الفاتورة. <button class="btn" data-act="discard">تراجع عنها</button></div>'
     : '<div class="draft-note">↩️ استُعيدت الفاتورة غير المحفوظة. <button class="btn red" data-act="clearAll">🗑 البدء من جديد</button></div>') : ''}
@@ -235,10 +236,14 @@ V.invoice = (id, q, view) => {
 
   const val = n => $(`[name="${n}"]`, view).value;
   const rate = () => num(val('rate'));
+  // فاتورة آجلة محفوظة على «زبون عام» (نسخ قديمة كانت تنقل فواتير المندوب لهون): ما منقلبها نقدي لحالها عند الفتح —
+  // كان الحفظ يحوّل الدين لمبيع نقدي ويمسح الدفعة المربوطة. بتضل آجلة لحتى تختار الزبون الصحيح
+  const oldWkCredit = () => !!(orig && sideSale && orig.pay === 'credit' && isWalkin(orig.party) && val('party') === orig.party);
   const toggles = () => {
-    const ps = $('[name=pay]', view), wkSel = sideSale && isWalkin(val('party'));
+    const ps = $('[name=pay]', view), keepCredit = oldWkCredit(), wkSel = sideSale && isWalkin(val('party')) && !keepCredit;
     if (wkSel && ps.value !== 'cash') ps.value = 'cash';
     const co = [...ps.options].find(o => o.value === 'credit'); if (co) co.disabled = wkSel;
+    { const wn = $('#wkCreditNote', view); if (wn) wn.hidden = !keepCredit; }
     $('#cashWrap', view).style.visibility = val('pay') === 'cash' ? 'visible' : 'hidden';
     $('#payRow', view).style.display = $('#tRest', view).style.display = val('pay') === 'credit' ? '' : 'none';
     $('#rateWrap', view).style.visibility = inv.cur === 'fx' ? 'visible' : 'hidden';
@@ -816,9 +821,10 @@ V.invoice = (id, q, view) => {
     if (Date.now() - savedAt < 2000) return; // منع الحفظ المكرر بكبستين ورا بعض
     const lines = inv.lines.filter(l => l.item && num(l.qty) > 0).map(l => ({ item: l.item, qty: num(l.qty), price: num(l.price), cp: num(l.cp), ...(l.vn ? { vn: l.vn } : {}) }));
     if (!lines.length) return toast('أضف مادة واحدة على الأقل بكمية صحيحة', 1);
+    { const neg = lines.findIndex(l => l.price < 0); if (neg >= 0) return toast(`لا يمكن أن يكون السعر بالسالب: ${db.items.find(x => x.id === lines[neg].item)?.name || 'مادة'} — للتخفيض استعمل «الحسم»`, 1); }
     const pay = val('pay'), party = val('party'), cashAcc = val('cashAcc');
     if (sideSale && !party) { openMore(); const ps = $('[name=party]', view); ps.focus(); ps.scrollIntoView({ block: 'center' }); return toast(`يجب اختيار اسم العميل قبل الحفظ (للبيع المباشر اختر «${WALKIN_NAME}»)`, 1); }
-    if (sideSale && isWalkin(party) && pay !== 'cash') return toast(`«${WALKIN_NAME}» نقدي دائماً — لا يمكن البيع له بالآجل`, 1);
+    if (sideSale && isWalkin(party) && pay !== 'cash') return toast(oldWkCredit() ? `هذه فاتورة آجلة: اختر الزبون الصحيح بدل «${WALKIN_NAME}» ثم احفظ` : `«${WALKIN_NAME}» نقدي دائماً — لا يمكن البيع له بالآجل`, 1);
     if (pay === 'credit' && !party) return toast(`الفاتورة الآجلة تحتاج ${sideSale ? 'عميلاً' : 'مورداً'}`, 1);
     if (isSeller() && (pay === 'cash' || num(val('payment')) > 0) && !myBox()) return toast(NO_BOX, 1);
     if (pay === 'cash' && !cashAcc) return toast('اختر الصندوق', 1);
@@ -874,6 +880,20 @@ V.invoice = (id, q, view) => {
         const card = $(`.ln-card[data-i="${badI}"]`, view);
         if (card) { card.scrollIntoView({ block: 'center' }); card.classList.add('ln-bad'); setTimeout(() => card.classList.remove('ln-bad'), 4000); }
         return toast(priceBadMsg(it.name, t.sellPrice, t.buyPrice) + ' — اضغط ✏️ بجانب المادة', 1);
+      }
+    }
+    // سقف الدين: المندوب ما بيقدر يتجاوزه (وما منبيّنله الرصيد)، والمدير بيطلعله تأكيد
+    if (inv.type === 'sale' && pay === 'credit' && party && !isWalkin(party)) {
+      const pa = acc(party), lim = num(pa && pa.limit);
+      if (lim > 0) {
+        const g0 = lines.reduce((t, l) => t + l.qty * l.price, 0), nb = toBase(g0 - num(val('discount')) + num(val('addition')));
+        let cb = partyBal(pa);
+        if (orig && orig.party === party) cb -= (orig.pay === 'credit' ? invTotals(orig).net * docRate(orig) : 0) - paidBase(orig);
+        const after = r2(cb + nb - toBase(num(val('payment'))));
+        if (after > lim + 0.001) {
+          if (isSeller()) return toast(`🚫 لا يمكن البيع بالآجل لـ ${pa.name}: الفاتورة تتجاوز سقف الدين المسموح له — اطلب من المدير`, 1);
+          if (!confirm(`⚠️ ${pa.name} سيتجاوز سقف الدين (${fmt(lim)} ${cur()}) بـ ${fmt(r2(after - lim))} — رصيده بعد الفاتورة ${fmt(after)}\n\nهل تريد الحفظ على هذا النحو؟`)) return;
+        }
       }
     }
     // سيارة المندوب: بيبيع أكتر من اللي معه؟ تنبيه (أو منع إذا المدير مختار هيك)
@@ -1022,7 +1042,24 @@ V.invoice = (id, q, view) => {
     print: () => printDoc(invoiceHtml(orig)),
     wa: () => (isSeller() ? repWaAsk('invoices', orig) : waSendDoc('invoices', orig)),
     receipt: () => window.Receipt && Receipt.open(orig),
-    del: () => { if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1); if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; db.invoices = db.invoices.filter(x => x.id !== orig.id); db.vouchers = db.vouchers.filter(v => v.inv !== orig.id); save(); toast('تم الحذف'); leaveGuard = null; go('#/invoices'); },
+    // الحذف: إذا للفاتورة دفعة مربوطة منسأل عنها صراحةً (كانت تنحذف معها بصمت والصندوق ينقص)
+    del: () => {
+      if (isSeller()) return toast('🔒 الحذف مسكّر بوضع البيّاع', 1);
+      const pays = db.vouchers.filter(v => v.inv === orig.id);
+      const done = keepPay => {
+        db.invoices = db.invoices.filter(x => x.id !== orig.id);
+        if (keepPay) pays.forEach(v => { delete v.inv; v.note = `${v.note || `دفعة على ${INV_TYPES[orig.type]} رقم ${orig.no}`} (الفاتورة محذوفة)`; });
+        else db.vouchers = db.vouchers.filter(v => v.inv !== orig.id);
+        save(); toast(keepPay ? 'تم حذف الفاتورة، وبقيت الدفعة سنداً عادياً' : 'تم الحذف'); leaveGuard = null; go('#/invoices');
+      };
+      if (!pays.length) { if (!confirm('حذف الفاتورة نهائياً؟ سيتم عكس أثرها على الحسابات والمستودع.')) return; return done(false); }
+      const list = pays.map(v => `${v.type === 'receipt' ? 'سند قبض' : 'سند دفع'} رقم ${v.no}: ${fmt(v.amount)} ${docSym(v)}`).join('، ');
+      modal('🗑 حذف ' + INV_TYPES[orig.type] + ' رقم ' + orig.no, `<p style="margin:0 0 8px;font-size:16px">لهذه الفاتورة دفعة مربوطة: <b>${esc(list)}</b>.</p>
+        <p class="muted" style="margin:0">إذا قُبضت الدفعة فعلاً فأبقِها: تبقى سنداً عادياً على حساب ${esc(accName(orig.party))} ولا ينقص الصندوق.</p>`,
+      { closeText: 'إلغاء', extra: '<button type="button" class="btn pri" id="delKeep">حذف الفاتورة وإبقاء الدفعة</button><button type="button" class="btn red" id="delAll">حذف الفاتورة والدفعة</button>' });
+      $('#delKeep').onclick = () => { $('#dlg').close(); done(true); };
+      $('#delAll').onclick = () => { $('#dlg').close(); done(false); };
+    },
   });
   // ما في طلعة من الفاتورة إلا بالحفظ أو الحذف (أو التراجع عن التعديلات على فاتورة محفوظة)
   leaveGuard = {

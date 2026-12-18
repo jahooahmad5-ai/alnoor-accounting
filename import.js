@@ -193,7 +193,9 @@ const ItemImport = (() => {
       lines: [{ acc: a.id, dr: dr ? v : 0, cr: dr ? 0 : v, note: '' }, { acc: 'capital', dr: dr ? 0 : v, cr: dr ? v : 0, note: '' }] });
   }
   function runParties(rows, hr, map, mode, opts) {
-    const res = { c: 0, s: 0, upd: 0, skip: 0, bad: 0, bal: 0 };
+    const res = { c: 0, s: 0, upd: 0, skip: 0, bad: 0, bal: 0, dup: 0, dupNames: [] };
+    // اسم انكرر بنفس الملف (بلا رمز): غالباً شخصين بنفس الاسم — كل سطر حساب لحاله (كان التاني يكتب فوق الأول ويضيع رصيده)
+    const seenNames = new Set();
     const has = k => map[k] !== undefined;
     const cell = (r, k) => (has(k) ? r[map[k]] : '');
     for (const r of rows.slice(hr + 1)) {
@@ -206,6 +208,9 @@ const ItemImport = (() => {
       const code = String(cell(r, 'code') ?? '').trim();
       const pool = kind === 's' ? suppliers() : customers();
       let ex = (code && pool.find(a => a.code === code)) || pool.find(a => N(a.name) === N(name));
+      const nk = kind + ':' + N(name);
+      if (ex && !code && seenNames.has(nk)) { ex = null; res.dup++; res.dupNames.push(name); }
+      seenNames.add(nk);
       if (ex && mode === 'skip') { res.skip++; continue; }
       // الرصيد: إمّا عمود واحد، أو مدين − دائن
       let ob = null;
@@ -240,7 +245,7 @@ const ItemImport = (() => {
       exec: (rows, hr, map, mode, opts) => {
         const r = runParties(rows, hr, map, mode, opts);
         toast(`تم استيراد ${r.c + r.s + r.upd} حساب`);
-        return `عملاء جدد: <b>${r.c}</b> — موردون جدد: <b>${r.s}</b> — تحدّثوا: <b>${r.upd}</b>${r.skip ? ` — تُركوا: <b>${r.skip}</b>` : ''}<br>أرصدة افتتاحية سُجّلت: <b>${r.bal}</b>${r.bad ? `<br><small class="muted">${r.bad} سطر دون اسم أو سطر مجموع تم تجاهلها</small>` : ''}`;
+        return `عملاء جدد: <b>${r.c}</b> — موردون جدد: <b>${r.s}</b> — تحدّثوا: <b>${r.upd}</b>${r.skip ? ` — تُركوا: <b>${r.skip}</b>` : ''}<br>أرصدة افتتاحية سُجّلت: <b>${r.bal}</b>${r.dup ? `<br>⚠️ <b>${r.dup}</b> اسم مكرر داخل الملف — أُضيف كل سطر كحساب منفصل، راجعها: ${esc(r.dupNames.slice(0, 10).join('، '))}` : ''}${r.bad ? `<br><small class="muted">${r.bad} سطر دون اسم أو سطر مجموع تم تجاهلها</small>` : ''}`;
       },
     });
   }
