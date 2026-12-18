@@ -92,6 +92,9 @@ async function getBrowser() {
 async function page(base, state = {}) {
   const b = await getBrowser();
   const ctx = await b.newContext({ viewport: { width: 390, height: 820 }, ...(state.device || {}) });
+  // شبكة أمان: أي طلب للسحابة ما التقطته السحابة الوهمية (مثلاً بين unroute و route بفحص) بينقطع هون،
+  // بدل ما يوصل لقاعدة البيانات الحقيقية يلي بـ config.js — الفحوصات ما بتلمس الإنتاج أبداً
+  await ctx.route(/supabase\.co/, r => r.abort('internetdisconnected'));
   await ctx.addInitScript(([c, ls]) => {
     if (sessionStorage.getItem('__init')) return; sessionStorage.setItem('__init', '1');
     if (c) localStorage.setItem('daftar-cloud-v1', JSON.stringify(c));
