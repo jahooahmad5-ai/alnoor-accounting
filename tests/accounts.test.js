@@ -130,6 +130,37 @@ module.exports = [
     },
   },
   {
+    name: 'دفعة الفاتورة الآجلة بتروح عالصندوق يلي بتختاره (كانت تروح دايماً لأول صندوق)',
+    fn: async b => {
+      const p = await page(b, { cloud: OWNER });
+      await base(p);
+      const st = () => p.evaluate(() => { const v = db.vouchers.find(x => x.inv); return { box: v && v.cashAcc, cash: partyBal(acc('cash')), bank: partyBal(acc('bank')), cust: partyBal(acc('c1')) }; });
+      // دفعة 3000 على فاتورة آجلة 10000، مقبوضة بالبنك
+      assert.strictEqual(await saveDraft(p, { payment: '3000', lines: [{ item: 'it1', qty: 10, price: 1000 }], inv: { date: today(), pay: 'credit', cashAcc: 'bank', party: 'c1', discount: 0 } }), 1);
+      assert.deepStrictEqual(await st(), { box: 'bank', cash: 0, bank: 3000, cust: 7000 });
+      // بفتحها: الخانة بتبيّن صندوق الدفعة، وما في «تغييرات ما انحفظت»
+      const id = await p.evaluate(() => db.invoices[0].id);
+      await p.go('#/invoice/' + id);
+      const ui = () => p.evaluate(() => { const w = document.getElementById('cashWrap'); return { box: document.querySelector('[name=cashAcc]').value, shown: getComputedStyle(w).visibility, label: w.querySelector('span').textContent, dirty: !document.getElementById('dirtyNote').hidden }; });
+      assert.deepStrictEqual(await ui(), { box: 'bank', shown: 'visible', label: 'صندوق الدفعة', dirty: false });
+      // تغيير الصندوق لحاله = تعديل لازم ينحفظ
+      await p.evaluate(() => { const s = document.querySelector('[name=cashAcc]'); s.value = 'cash'; s.dispatchEvent(new Event('change', { bubbles: true })); });
+      assert.strictEqual(await p.evaluate(() => leaveGuard.dirty()), true, 'الخروج بلا حفظ بينبّه');
+      await p.click('[data-act=save]'); await p.waitForTimeout(600);
+      assert.deepStrictEqual(await st(), { box: 'cash', cash: 3000, bank: 0, cust: 7000 });
+      // حفظ بلا تغيير ما بيقلب الصندوق
+      await p.go('#/invoice/' + id);
+      assert.deepStrictEqual(await ui(), { box: 'cash', shown: 'visible', label: 'صندوق الدفعة', dirty: false });
+      await p.click('[data-act=save]'); await p.waitForTimeout(600);
+      assert.deepStrictEqual(await st(), { box: 'cash', cash: 3000, bank: 0, cust: 7000 });
+      // بلا دفعة: الخانة مخفية (الفاتورة الآجلة ما إلها صندوق)
+      await p.go('#/invoice/' + id);
+      await p.fill('[name=payment]', '');
+      assert.strictEqual(await p.evaluate(() => getComputedStyle(document.getElementById('cashWrap')).visibility), 'hidden');
+      assert.deepStrictEqual(p.errors, []);
+    },
+  },
+  {
     name: 'استيراد الزباين: اسم مكرر بنفس الملف بيصير زبونين (ما بيضيع رصيد الأول) مع تنبيه',
     fn: async b => {
       const p = await page(b, { cloud: OWNER });

@@ -97,13 +97,18 @@ V.invoice = (id, q, view) => {
   const orig = id === 'new' ? null : db.invoices.find(x => x.id === id);
   if (id !== 'new' && !orig) return go('#/invoices');
   const inv = orig ? clone(orig) : { id: null, type: INV_TYPES[q.type] ? q.type : 'sale', date: today(), pay: 'cash', cashAcc: isSeller() ? (myBox()?.id || '') : (cashAccounts()[0]?.id || ''), party: '', cur: 'base', rate: db.settings.rate || '', lines: [], discount: 0, note: '' };
+  // دفعة الفاتورة الآجلة: المدير بيختار صندوقها من خانة «صندوق الدفعة» (كانت تروح دايماً لأول صندوق).
+  // بفتح فاتورة إلها دفعة، الخانة بتبيّن صندوق سند الدفعة نفسه
+  const payBox = orig ? db.vouchers.find(v => v.inv === orig.id)?.cashAcc || '' : '';
+  if (orig && orig.pay === 'credit' && payBox) inv.cashAcc = payBox;
+  const boxList = isSeller() ? [myBox()].filter(Boolean) : cashAccounts().concat(payBox && !cashAccounts().some(a => a.id === payBox) ? db.accounts.filter(a => a.id === payBox) : []);
   // مسودة الفاتورة الجديدة: بتنحفظ أول بأول حتى ما يضيع شي إذا انسكّر البرنامج أو عمل تحديث
   // الفاتورة الجديدة إلها مسودة، والفاتورة المحفوظة إلها مسودة تعديلات لحالها
   const DRAFT = orig ? 'daftar_draft_edit_' + orig.id : 'daftar_draft_' + inv.type;
   // لمعرفة إذا في تغييرات على الفاتورة المحفوظة لسا ما انحفظت (كل خانة بتأثر عالحساب: الصندوق، العملة وسعر الصرف كمان)
   const sigOf = (lines, f) => JSON.stringify([lines.map(l => [l.item, num(l.qty), num(l.price), num(l.cp), l.vn || '']).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
     f.date, f.pay, f.party || '', num(f.discount), num(f.addition), String(f.note || ''), f.pay === 'credit' ? num(f.payment) : 0,
-    f.pay === 'cash' ? f.cashAcc || '' : '', f.cur || 'base', f.cur === 'fx' ? num(f.rate) : 0, String(f.addNote || '').trim()]);
+    f.pay === 'cash' ? f.cashAcc || '' : f.pay === 'credit' && !isSeller() && num(f.payment) && f.cashAcc && f.cashAcc !== payBox ? '>' + f.cashAcc : '', f.cur || 'base', f.cur === 'fx' ? num(f.rate) : 0, String(f.addNote || '').trim()]);
   const baseSig = orig ? sigOf(orig.lines, { ...orig, payment: db.vouchers.filter(v => v.inv === orig.id).reduce((x, v) => x + num(v.amount), 0) }) : '';
   let draftPay = 0, restored = false;
   {
@@ -190,7 +195,7 @@ V.invoice = (id, q, view) => {
     <div class="grid4">
       ${field({ k: 'date', l: 'التاريخ', t: 'date', req: 1 }, inv.date)}
       ${payTop ? '' : payFld}
-      <div id="cashWrap">${field({ k: 'cashAcc', l: 'الصندوق', t: 'select', opts: accOpts(isSeller() ? [myBox()].filter(Boolean) : cashAccounts()) }, inv.cashAcc)}</div>
+      <div id="cashWrap">${field({ k: 'cashAcc', l: 'الصندوق', t: 'select', opts: accOpts(boxList) }, inv.cashAcc)}</div>
       <div class="party-wrap">${field({ k: 'party', l: sideSale ? 'العميل' : 'المورد', t: 'select', opts: accOpts(parties, sideSale ? '— اختر العميل —' : '— بدون —') }, inv.party)}
         ${isSeller() ? '' : `<button type="button" class="mini new-party" data-act="newParty">➕ ${sideSale ? 'زبون' : 'مورد'} جديد</button>`}</div>
       ${field({ k: 'cur', l: 'عملة الفاتورة', t: 'select', opts: curOpts() }, inv.cur)}
@@ -244,7 +249,8 @@ V.invoice = (id, q, view) => {
     if (wkSel && ps.value !== 'cash') ps.value = 'cash';
     const co = [...ps.options].find(o => o.value === 'credit'); if (co) co.disabled = wkSel;
     { const wn = $('#wkCreditNote', view); if (wn) wn.hidden = !keepCredit; }
-    $('#cashWrap', view).style.visibility = val('pay') === 'cash' ? 'visible' : 'hidden';
+    { const cw = $('#cashWrap', view), payBoxOn = val('pay') === 'credit' && num(val('payment')) > 0 && boxList.length > 1;
+      cw.style.visibility = val('pay') === 'cash' || payBoxOn ? 'visible' : 'hidden'; $('span', cw).textContent = payBoxOn ? 'صندوق الدفعة' : 'الصندوق'; }
     $('#payRow', view).style.display = $('#tRest', view).style.display = val('pay') === 'credit' ? '' : 'none';
     $('#rateWrap', view).style.visibility = inv.cur === 'fx' ? 'visible' : 'hidden';
     $$('.pay-seg button', view).forEach(b => { const on = b.dataset.id === val('pay'); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
@@ -473,7 +479,7 @@ V.invoice = (id, q, view) => {
   };
   let payNow = 0;
   if (orig) payNow = db.vouchers.filter(v => v.inv === orig.id).reduce((x, v) => x + num(v.amount), 0);
-  const showPay = () => { $('[name=payment]', view).value = payNow || ''; if (payNow && val('pay') !== 'credit') { $('[name=pay]', view).value = 'credit'; toggles(); } totals(); };
+  const showPay = () => { $('[name=payment]', view).value = payNow || ''; if (payNow && val('pay') !== 'credit') $('[name=pay]', view).value = 'credit'; toggles(); totals(); };
   const fromPaste = r => {
     if (!r.party && needParty()) return pickParty(() => fromPaste(r));
     if (noRate()) return;
@@ -769,7 +775,7 @@ V.invoice = (id, q, view) => {
       lineActAt = Date.now();
       const l = inv.lines[card.dataset.i]; l[e.target.dataset.f] = e.target.value;
       $('[data-tot]', card).textContent = fmt(num(l.qty) * num(l.price)); $('[data-old]', card).textContent = lineOld(l); totals();
-    } else if (e.target.name === 'payment') { payNow = num(e.target.value); totals(); }
+    } else if (e.target.name === 'payment') { payNow = num(e.target.value); toggles(); totals(); }
     else if (['discount', 'addition', 'rate'].includes(e.target.name)) totals();
     else if (e.target.name === 'party') totals();
   };
@@ -930,8 +936,10 @@ V.invoice = (id, q, view) => {
     if (pv > 0) {
       const vt = ['sale', 'purchaseReturn'].includes(out.type) ? 'receipt' : 'payment';
       const o = { date: out.date, acc: party, amount: pv, note: `دفعة على ${INV_TYPES[out.type]} رقم ${out.no}`, cur: out.cur === 'fx' ? 'fx' : 'base', rate: out.cur === 'fx' ? out.rate : '' };
-      if (linked[0]) Object.assign(linked[0], o, { type: vt });
-      else db.vouchers.push({ id: uid(), type: vt, ...newNo(vt + (out.rep ? '@' + out.rep : '')), cashAcc: (isSeller() ? myBox()?.id : null) || cashAccounts()[0]?.id || 'cash', created: Date.now() + 1, inv: out.id, ...(out.rep ? { rep: out.rep } : {}), ...o });
+      // صندوق الدفعة: يلي اختاره المدير بخانة «صندوق الدفعة» — والمندوب دايماً صندوقه
+      const box = !isSeller() && boxList.some(a => a.id === cashAcc) ? cashAcc : '';
+      if (linked[0]) Object.assign(linked[0], o, { type: vt }, box ? { cashAcc: box } : {});
+      else db.vouchers.push({ id: uid(), type: vt, ...newNo(vt + (out.rep ? '@' + out.rep : '')), cashAcc: (isSeller() ? myBox()?.id : null) || box || cashAccounts()[0]?.id || 'cash', created: Date.now() + 1, inv: out.id, ...(out.rep ? { rep: out.rep } : {}), ...o });
     }
     const keep = pv > 0 ? linked[0] : null;
     if (linked.some(v => v !== keep)) db.vouchers = db.vouchers.filter(v => v.inv !== out.id || v === keep);
