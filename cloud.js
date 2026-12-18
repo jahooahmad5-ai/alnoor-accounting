@@ -95,7 +95,10 @@ const Cloud = (() => {
       // تنزيل كامل من جديد (مرة وحدة، أو إذا انشالت تعديلات محلية): هيك بياخد أسعار المدير يلي كانت متجاهلة
       if (dropped || !st.fullPull1 || !st.fullPull2) { st.lastPull = null; st.fullPull1 = 1; st.fullPull2 = 1; saveSt(); }
     }
-    const keys = Object.keys(st.dirty); if (!keys.length) return;
+    if (!Object.keys(st.dirty).length) return;
+    // موبايل المدير: ما منكتب فوق فاتورة/سند تعدّل أو انحذف من جهاز تاني بعد آخر مرة شفناه
+    if (st.owner) await guard(Object.keys(st.dirty));
+    const keys = Object.keys(st.dirty); if (!keys.length) { if (st.owner) await sendRejects(); return; }
     const cur = recs(), sent = {};
     const rows = keys.map(k => {
       const i = k.indexOf('/'), kind = k.slice(0, i), id = k.slice(i + 1);
@@ -127,16 +130,88 @@ const Cloud = (() => {
       }
     }
     const now = recs();
-    keys.forEach(k => { if (now[k] === sent[k]) delete st.dirty[k]; });
+    keys.forEach(k => {
+      if (now[k] === sent[k]) delete st.dirty[k];
+      delete st.force[k];
+      // آخر نسخة رفعناها نحنا: إذا لقيناها على السحابة بعدين فهي رفعتنا (مش تعديل من جهاز تاني)
+      if (st.owner && sent[k] && GUARD.includes(k.slice(0, k.indexOf('/')))) st.mine[k] = sent[k];
+    });
     saveSt();
-    if (!st.owner) await sendRejects();
+    if (!st.owner || (st.rejQ && st.rejQ.length)) await sendRejects();
   }
+  /* ---------- جهازين للمدير (موبايل وكمبيوتر): ما منكتب فوق نسخة أحدث ----------
+     لكل فاتورة وسند منحفظ وقت تعديله على السيرفر بآخر نسخة شفناها (st.seen). قبل الرفع منسأل السيرفر:
+     إذا جهاز تاني عدّله أو حذفه بعدنا (وكنا بلا نت)، ما منكتب فوقه — منحط نسخة السحابة هون، ونسختنا بتروح
+     لنفس قائمة «تعديلات ما انقبلت» يلي للمندوب، والمدير بيختار. (قبل: آخر جهاز بيرفع كان يمحي تعديل التاني بصمت،
+     والفاتورة المحذوفة كانت ترجع) */
+  const GUARD = ['invoices', 'vouchers'], OTHER = '⇄ جهازك الآخر';
+  st.seen = st.seen || {}; st.mine = st.mine || {}; st.force = st.force || {};
+  async function rowsOf(kind, ids) {
+    const out = [], ok = ids.filter(id => RX_ID.test(id));
+    for (let i = 0; i < ok.length; i += 80) {
+      const part = ok.slice(i, i + 80);
+      const l = await http(`/rest/v1/records?company_id=eq.${st.company}&kind=eq.${kind}&id=in.(${part.join(',')})&select=kind,id,data,deleted,updated_at`);
+      if (Array.isArray(l)) for (const r of l) if (r && r.kind === kind && part.includes(r.id) && r.updated_at) out.push(r);
+    }
+    return out;
+  }
+  async function guard(keys) {
+    const want = {};
+    for (const k of keys) {
+      const i = k.indexOf('/'), kind = k.slice(0, i);
+      if (!st.force[k] && GUARD.includes(kind)) (want[kind] = want[kind] || []).push(k.slice(i + 1));
+    }
+    let hits = 0;
+    for (const kind in want) {
+      for (const r of await rowsOf(kind, want[kind])) {
+        const k = kind + '/' + r.id, base = st.seen[k], arr = db[kind], ix = arr.findIndex(x => x.id === r.id), mine = ix >= 0 ? arr[ix] : null;
+        if (base === r.updated_at) continue; // ما حدا غيّره بعدنا
+        if (!base && !r.deleted) continue; // بيانات قبل هالنسخة (ما منعرف نسختنا): متل قبل
+        if (r.deleted && !mine) { delete st.dirty[k]; st.seen[k] = r.updated_at; continue; } // انحذف هون وهناك
+        const own = st.mine[k] ? JSON.parse(st.mine[k]) : null;
+        if (!r.deleted && r.data && ((mine && same(mine, r.data)) || (own && same(own, r.data)))) { st.seen[k] = r.updated_at; delete st.mine[k]; continue; } // نفس الشي، أو هي رفعتنا نحنا
+        const theirs = r.deleted || !r.data ? null : cleanDoc(kind, r.data, r.id);
+        if (!r.deleted && r.data && !theirs) continue; // نسخة السحابة تالفة: نسختنا بتصلّحها
+        queueReject({ kind, id: r.id, data: mine ? JSON.parse(JSON.stringify(mine)) : null, deleted: !mine }, OTHER);
+        if (!theirs) { if (ix >= 0) arr.splice(ix, 1); }
+        else if (ix >= 0) { const o = arr[ix]; Object.keys(o).forEach(f => delete o[f]); Object.assign(o, theirs); }
+        else arr.push(theirs);
+        delete st.dirty[k]; delete st.mine[k]; st.seen[k] = r.updated_at; hits++;
+      }
+    }
+    if (!hits) return 0;
+    try { const j = JSON.stringify(db); if (window.Store) Store.write(j); else localStorage.setItem(DBKEY, j); } catch (e) { /* */ }
+    _eng = null; _acc = null; snap = recs(); saveSt();
+    toast(`⚠️ ${hits} فاتورة/سند تعدّل أو انحذف من جهاز آخر وأنت بلا إنترنت — بقيت النسخة الأحدث، وتعديلك محفوظ في «تعديلات لم تُقبل» لتقرّر`, 1);
+    if (typeof refreshView === 'function') setTimeout(refreshView, 0);
+    return hits;
+  }
+  // مرة وحدة بعد التحديث: منسجّل نسخة كل الفواتير والسندات يلي عنا (حتى يشتغل الفحص فوق على المستندات القديمة كمان)
+  async function seenBackfill() {
+    let since = null;
+    for (;;) {
+      let q = `/rest/v1/records?company_id=eq.${st.company}&kind=in.(${GUARD.join(',')})&select=kind,id,updated_at&order=updated_at.asc&limit=1000`;
+      if (since) q += `&updated_at=gt.${encodeURIComponent(since)}`;
+      const rows = await http(q);
+      if (!Array.isArray(rows)) break;
+      for (const r of rows) {
+        if (!r || !GUARD.includes(r.kind) || !r.updated_at) continue;
+        const k = r.kind + '/' + r.id;
+        if (!st.dirty[k] && !st.seen[k]) st.seen[k] = r.updated_at;
+        since = r.updated_at;
+      }
+      if (rows.length < 1000) break;
+    }
+    st.seenInit = 1; saveSt();
+  }
+  // رجوع لنسخة / استعادة ملف / مسح الكل: هالمرة نسختنا هي الصح (حتى لو السحابة أحدث)
+  function trustLocal() { for (const k of Object.keys(st.dirty)) st.force[k] = 1; saveSt(); }
   /* ---------- تعديلات المندوب يلي انرفضت ----------
      المندوب عدّل فاتورته/سنده وهو بلا نت، والمدير كان عدّلها قبله (أو مو إله): السيرفر بيرفض تعديله.
      بدل ما يضيع: منبعته لجدول لحاله، والمدير بيشوفه على موبايله وبيقرّر (يعتمده أو يتجاهله) */
-  function queueReject(r) {
+  function queueReject(r, from) {
     const q = (st.rejQ || []).filter(x => !(x.kind === r.kind && x.id === r.id));
-    q.push({ kind: r.kind, id: r.id, data: r.deleted ? null : r.data, rep: (typeof myRep === 'function' && myRep()) || '' });
+    q.push({ kind: r.kind, id: r.id, data: r.deleted ? null : r.data, rep: from || (typeof myRep === 'function' && myRep()) || '' });
     st.rejQ = q.slice(-50); saveSt();
   }
   async function sendRejects() {
@@ -278,6 +353,7 @@ const Cloud = (() => {
       const rows = await http(q);
       for (const r of rows) {
         if (r.kind === 'seq') remoteSeq = r.data;
+        if (GUARD.includes(r.kind) && r.updated_at && !st.dirty[r.kind + '/' + r.id]) { st.seen[r.kind + '/' + r.id] = r.updated_at; delete st.mine[r.kind + '/' + r.id]; }
         if (seen && r.kind === 'accounts' && !r.deleted) seen.add(r.id);
         if (all && !r.deleted && r.data) all.add(r.kind + '/' + r.id);
         if (apply(r)) changed = true;
@@ -402,7 +478,7 @@ const Cloud = (() => {
           }
           // انوقف (أو المدير رفض إعادة التفعيل): منحفظ يلي ما ارتفع، ومنمسح باقي بيانات الشركة
           const x = makeStash(); keepStash(x);
-          Object.assign(st, { company: null, companyName: null, paidUntil: null, admin: false, lastPull: null, lastSync: null, dirty: {}, res: {}, relink: 0, coll: null, collSig: '' }); saveSt();
+          Object.assign(st, { company: null, companyName: null, paidUntil: null, admin: false, lastPull: null, lastSync: null, dirty: {}, res: {}, relink: 0, coll: null, collSig: '', seen: {}, mine: {}, force: {}, seenInit: 0 }); saveSt();
           if (typeof wipeLocalData === 'function') await wipeLocalData(true);
           busy = false; pill(); route();
           toast(x ? `⛔ أوقف المدير هذا الجهاز — يوجد ${x.docs.length} فاتورة/سند لم تصل إلى المدير، وهي محفوظة على الجهاز` : '⛔ أوقف المدير هذا الجهاز — حُذفت بيانات الشركة منه', 1);
@@ -418,6 +494,7 @@ const Cloud = (() => {
       let changed = false, renum = 0;
       if (manual || forcePull || !editingNow()) { changed = await pull() || forcePull; pullLater = false; renum = await fixDupNumbers(); }
       else pullLater = true;
+      if (st.owner && !st.seenInit && !pullLater) { try { await seenBackfill(); } catch (e) { /* المرة الجاية */ } }
       st.lastSync = Date.now(); lastErr = ''; saveSt();
       if (forcePull) { const d = $('#dlg'); if (d.open) d.close(); route(); } // صار/ما عاد محصّل: شاشة جديدة
       else if (changed) refreshView();
@@ -535,7 +612,7 @@ const Cloud = (() => {
         // الشركة لسا محفوظة عالموبايل: منتأكد مين صاحبها (إذا المدير دخل بموبايل كان عليه نقطة بيع ← بيرجع دفتر كامل)
         if (st.company) {
           const l = await http('/rest/v1/companies?select=id,name,owner&id=eq.' + encodeURIComponent(st.company));
-          if (!l || !l.length) Object.assign(st, { company: null, companyName: null, paidUntil: null, admin: false, owner: false, lastPull: null, coll: null, collSig: '' });
+          if (!l || !l.length) Object.assign(st, { company: null, companyName: null, paidUntil: null, admin: false, owner: false, lastPull: null, coll: null, collSig: '', seen: {}, mine: {}, force: {}, seenInit: 0 });
           else st.owner = l[0].owner === st.session.uid;
           saveSt();
           if (st.owner) { ownerHere(); return; }
@@ -573,7 +650,7 @@ const Cloud = (() => {
           // محل جديد بيبلّش فاضي: ولا شي من بيانات محل تاني كان على هالموبايل بيرتفع لعنده
           // (تسجيل الخروج ما بيمسح الموبايل) — وبنحفظ نسخة «قبل آخر رجوع» احتياط
           if (gate) { if (typeof snapshotPre === 'function') await snapshotPre(); db = seed(); db.settings.company = name; save(); }
-          Object.assign(st, { company: id, companyName: name, owner: true, lastPull: null, paidUntil: null }); markAllDirty();
+          Object.assign(st, { company: id, companyName: name, owner: true, lastPull: null, paidUntil: null, seen: {}, mine: {}, force: {}, seenInit: 0 }); markAllDirty();
           snap = recs(); await sync(true);
           if (gate) ownerHere(); else rerender();
         } catch (err) { toast(err.message, 1); e.target.disabled = false; }
@@ -655,7 +732,7 @@ const Cloud = (() => {
   }
   async function openCompany(c) {
     const backup = db;
-    Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false });
+    Object.assign(st, { company: c.id, companyName: c.name, owner: c.owner === st.session.uid, lastPull: null, dirty: {}, coll: null, collSig: '', paidUntil: null, admin: false, seen: {}, mine: {}, force: {}, seenInit: 0 });
     db = { ...seed(), accounts: [], items: [], groups: [], invoices: [], vouchers: [], entries: [], seq: {} };
     try {
       if (!st.owner) await collCheck(); // محصّل ديون؟ منعرف قبل التنزيل
@@ -675,7 +752,7 @@ const Cloud = (() => {
       if (st.owner) ownerHere();
       else if (typeof applySellerUI === 'function') { applySellerUI(); setTimeout(() => { location.hash = '#/'; route(); }, 50); }
     } catch (e) {
-      db = backup; Object.assign(st, { company: null, companyName: null, paidUntil: null, admin: false, lastPull: null, dirty: {}, coll: null, collSig: '' }); saveSt(); snap = recs();
+      db = backup; Object.assign(st, { company: null, companyName: null, paidUntil: null, admin: false, lastPull: null, dirty: {}, coll: null, collSig: '', seen: {}, mine: {}, force: {}, seenInit: 0 }); saveSt(); snap = recs();
       throw e;
     }
   }
@@ -854,7 +931,7 @@ const Cloud = (() => {
     if (pending()) return false;
     const { url, key } = cfg();
     if (st.session) fetch(url + '/auth/v1/logout', { method: 'POST', headers: { apikey: key, Authorization: 'Bearer ' + st.session.access_token } }).catch(() => {});
-    Object.assign(st, { session: null, company: null, companyName: null, paidUntil: null, admin: false, owner: false, lastPull: null, lastSync: null, dirty: {}, posReq: null, coll: null, collSig: '' });
+    Object.assign(st, { session: null, company: null, companyName: null, paidUntil: null, admin: false, owner: false, lastPull: null, lastSync: null, dirty: {}, posReq: null, coll: null, collSig: '', seen: {}, mine: {}, force: {}, seenInit: 0 });
     saveSt(); pill();
     return true;
   }
@@ -891,7 +968,7 @@ const Cloud = (() => {
 
   // عضو بشركة مش صاحبها (متل المندوب) = وضع البيّاع تلقائياً على موبايله
   if (typeof applySellerUI === 'function') setTimeout(() => { applySellerUI(); route(); }, 0); // كمان شاشة القفل بتحتاج Cloud جاهز
-  return { track, card, sync, pill, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, info: () => ({ bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
+  return { track, trustLocal, card, sync, pill, reserve, take, posJoin, posCheck, ownerSwitch, posList, posApprove, posRevoke, posNotify, collApprove, collList, collSet, collUnset, cloudBackup, rejFetch, rejDone, rejects: () => rejects, adminList, adminSet, subCheck, repSeen: () => repSeen, stale: () => stale(), backupList, backupGet, info: () => ({ bakAt: st.bakAt || 0, bakDay: st.bakDay || '', bakErr: st.bakErr || '',  linked: linked(), pending: pending(), busy, lastSync: st.lastSync, configured: configured(), owner: !!(linked() && st.owner), member: !!(configured() && st.company && !st.owner), collector: !!(configured() && st.company && !st.owner && st.coll), coll: st.coll || null, company: st.company || '', posReq: st.posReq || null, signedIn: !!st.session, relink: !!st.relink, stash: readStash(), email: st.session?.email || '', paidUntil: (configured() && st.company && st.paidUntil) || null, expired: expired(), admin: !!(linked() && st.owner && st.admin) }) };
 })();
 window.Cloud = Cloud;
 if (/^#\/settings/.test(location.hash)) route();

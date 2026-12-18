@@ -79,7 +79,7 @@ V.settings = (id, q, view) => {
         if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) throw 0;
         if (!confirm('سيتم استبدال كل البيانات الحالية بالنسخة المختارة. متابعة؟')) return;
         snapshotPre();
-        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save(); toast('تمت الاستعادة'); go('#/');
+        const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save(); if (window.Cloud && Cloud.trustLocal) Cloud.trustLocal(); toast('تمت الاستعادة'); go('#/');
       } catch (err) { toast('الملف غير صالح', 1); }
     };
     r.readAsText(f);
@@ -97,7 +97,7 @@ V.settings = (id, q, view) => {
       if (!confirm('مسح كل البيانات نهائياً؟' + (cloud ? '\n\n⚠️ أنت متصل بالسحابة: ستُحذف بيانات الشركة من السحابة ومن كل الأجهزة (وجهاز المندوب)!' : ''))) return;
       if (prompt('اكتب كلمة: مسح') !== 'مسح') return;
       await snapshotPre();
-      db = seed(); save(); toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/');
+      db = seed(); save(); if (window.Cloud && Cloud.trustLocal) Cloud.trustLocal(); toast('تم الحذف — توجد نسخة «قبل آخر استرجاع» في الإعدادات إذا أردت العودة'); go('#/');
     },
   });
 };
