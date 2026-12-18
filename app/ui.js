@@ -320,20 +320,35 @@ document.addEventListener('click', e => {
 });
 // رجعنا للرئيسية بزر الرجوع ← ما عاد في شي تحتها
 window.addEventListener('popstate', () => { if (isHomeHash(location.hash)) homeBelow = false; });
-// فواتير وسندات المندوب على زبون ضافه هو (ما وصل للمدير): بتصير على «زبون عام» — بلا ما يتغيّر ولا مبلغ
+// فواتير وسندات على حساب مش موجود هون (زبون انحذف من جهاز تاني وهو مستعمل، أو ضافه المندوب على موبايله وما وصل):
+// كانت تنتقل على «زبون عام» — والدين يضيع بين زبائن البيع النقدي. هلق منعمل حساب بنفس الرقم «حساب غير معروف»
+// (الدين بيضل ظاهر لحاله، والمدير بيعدّل الاسم)، والحساب المأرشف يلي وصله حركات بيرجع يبيّن
+const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
 function fixOrphans() {
-  if (isSeller() || !db.accounts.some(a => a.id === 'customers')) return 0;
+  if (isSeller() || !db.accounts.some(a => a.id === 'customers')) return null;
+  let back = 0, made = 0;
+  for (const a of db.accounts) {
+    if (!a.archived || a.group || !hasMoves(a.id)) continue;
+    delete a.archived; back++;
+    for (let p = acc(a.parent); p && p.archived; p = acc(p.parent)) delete p.archived;
+  }
   // وقت التنزيل من السحابة الحسابات ممكن تكون لسا ما وصلت كلها — منستنى يخلص
-  if (window.Cloud) { const ci = Cloud.info(); if (ci.busy || (ci.linked && !ci.lastSync)) return 0; }
-  const ids = new Set(db.accounts.map(a => a.id)), lost = id => id && !ids.has(id);
-  const inv = db.invoices.filter(i => i.rep && ['sale', 'saleReturn'].includes(i.type) && lost(i.party));
-  const vs = db.vouchers.filter(v => v.rep && lost(v.acc));
-  if (!inv.length && !vs.length) return 0;
-  const wk = ensureWalkin(); if (!wk) return 0;
-  inv.forEach(i => { i.party = wk.id; });
-  vs.forEach(v => { v.acc = wk.id; });
+  const ci = window.Cloud ? Cloud.info() : null;
+  if (!ci || !(ci.busy || (ci.linked && !ci.lastSync))) {
+    const ids = new Set(db.accounts.map(a => a.id)), lost = id => id && !ids.has(id) && SAFE_ID.test(id);
+    const want = new Map();
+    db.invoices.forEach(i => { if (lost(i.party) && !want.has(i.party)) want.set(i.party, { parent: ['purchase', 'purchaseReturn'].includes(i.type) ? 'suppliers' : 'customers', rep: i.rep || '' }); });
+    db.vouchers.forEach(v => { if (lost(v.acc) && !want.has(v.acc)) want.set(v.acc, { parent: v.type === 'payment' && !v.rep ? 'suppliers' : 'customers', rep: v.rep || '' }); });
+    for (const [id, w] of want) {
+      const p = acc(w.parent) || acc('customers'); if (!p) continue;
+      db.accounts.push({ id, code: nextCode(p), name: `حساب غير معروف — ${w.rep ? 'من المندوب ' + w.rep : 'من جهاز آخر'}`, type: p.type, parent: p.id, group: false, phone: '', address: '', aliases: [], restored: Date.now(),
+        notes: 'أُنشئ تلقائياً: وصلت عليه فواتير أو سندات من جهاز آخر وهو غير موجود هنا (حُذف أو لم يصل) — عدّل الاسم' });
+      made++;
+    }
+  }
+  if (!back && !made) return null;
   save();
-  return inv.length + vs.length;
+  return { back, made };
 }
 /* ---- هيكل الواجهة: قسم القائمة الحالي، عنوان الشريط العلوي، والشريط السفلي بالموبايل ---- */
 const SEC_OF = { home: 'home', sales: 'sales', purchases: 'purchases', invoices: 'invoices', stock: 'stock', car: 'stock', carcount: 'stock', transfer: 'stock', items: 'items', groups: 'items',
@@ -383,7 +398,7 @@ document.addEventListener('focusin', e => { if (e.target.matches && e.target.mat
 document.addEventListener('focusout', () => setTimeout(() => { const a = document.activeElement; if (!(a && a.matches && a.matches(KB_IN))) document.body.classList.remove('kb'); }, 60));
 
 function route() {
-  { const n = fixOrphans(); if (n) setTimeout(() => toast(`👤 ${n} فاتورة/سند من المندوب كانت على زبون جديد لم يصلك — نُقلت إلى «${WALKIN_NAME}»`), 600); }
+  { const r = fixOrphans(); if (r) setTimeout(() => toast([r.made ? `👤 وصلت فواتير/سندات على ${r.made} حساب غير موجود هنا — أُنشئ له «حساب غير معروف» حتى لا يضيع الدين. عدّل اسمه من قائمة الزبائن` : '', r.back ? `👤 ${r.back} زبون محذوف عاد للظهور لأن عليه حركات من جهاز آخر` : ''].filter(Boolean).join('\n'), !!r.made), 600); }
   if (leaveGuard && location.hash !== curHash && leaveGuard.dirty()) {
     const target = location.hash; history.pushState(null, '', curHash); leaveGuard.ask(target); return;
   }

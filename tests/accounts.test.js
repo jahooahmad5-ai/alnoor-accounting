@@ -202,4 +202,44 @@ module.exports = [
       assert.match(await p.text('h1'), /رقم 41 \(كان 27\)/);
     },
   },
+  {
+    name: 'حذف زبون بلا حركات = أرشفة: بيختفي من القوائم، وإذا وصله فاتورة من جهاز تاني بيرجع يبيّن مع دينه',
+    fn: async b => {
+      const p = await page(b, { cloud: OWNER });
+      await base(p);
+      await p.go('#/parties?t=c');
+      await p.click('[data-act=del][data-id=c2]'); await p.waitForTimeout(300);
+      let st = await p.evaluate(() => ({ stored: !!db.accounts.find(a => a.id === 'c2'), archived: !!acc('c2').archived, inList: customers().some(a => a.id === 'c2'), inPage: document.getElementById('view').textContent.includes('زبون تاني') }));
+      assert.deepStrictEqual(st, { stored: true, archived: true, inList: false, inPage: false });
+      // فاتورة آجلة عليه وصلت من موبايل مندوب كان بلا نت
+      await p.evaluate(() => { db.invoices.push({ id: 'r1', type: 'sale', no: 1, rep: 'محمد', date: today(), pay: 'credit', cashAcc: '', party: 'c2', cur: 'base', rate: '', lines: [{ item: 'it1', qty: 5, price: 1000 }], discount: 0, created: 1 }); save(); });
+      await p.go('#/'); await p.go('#/parties?t=c');
+      st = await p.evaluate(() => ({ archived: !!acc('c2').archived, inList: customers().some(a => a.id === 'c2'), bal: partyBal(acc('c2')), debts: debtors().reduce((s, d) => s + d.bal, 0) }));
+      assert.deepStrictEqual(st, { archived: false, inList: true, bal: 5000, debts: 5000 });
+      // «زبون عام» ما بينحذف
+      await p.evaluate(() => { const w = ensureWalkin(); window.__wk = w.id; });
+      await p.click(`[data-act=del][data-id=walkin]`); await p.waitForTimeout(200);
+      assert.match(await p.text('#toast'), /لا يُحذف/);
+      assert.deepStrictEqual(p.errors, []);
+    },
+  },
+  {
+    name: 'فاتورة على حساب انحذف نهائياً (من نسخة قديمة على جهاز تاني): بينعمل «حساب غير معروف» بنفس الرقم — الدين ظاهر والميزان متوازن',
+    fn: async b => {
+      const p = await page(b, { cloud: OWNER });
+      await base(p);
+      await p.evaluate(() => Cloud.sync(true)); // قبل أول مزامنة ناجحة ما منعمل شي (الحسابات ممكن تكون لسا ما وصلت)
+      await p.evaluate(() => { db.invoices.push({ id: 'm1', type: 'sale', no: 9, date: today(), pay: 'credit', cashAcc: '', party: 'gone1', cur: 'base', rate: '', lines: [{ item: 'it1', qty: 5, price: 1000 }], discount: 0, created: 1 }); save(); });
+      await p.evaluate(() => Cloud.sync(true));
+      await p.go('#/invoices');
+      // إذا كانت المزامنة شغّالة لحظة الفتح بيستنى للمرة الجاية (التنقّل الجاي) — منعيد الفتح لحتى يصير
+      await p.waitForFunction(() => { if (!acc('gone1') && !Cloud.info().busy) route(); return !!acc('gone1'); }, null, { timeout: 8000, polling: 300 });
+      await p.waitForTimeout(700);
+      const st = await p.evaluate(() => ({ name: acc('gone1') && acc('gone1').name, bal: partyBal(acc('gone1')), debts: debtors().reduce((s, d) => s + d.bal, 0) }));
+      assert.deepStrictEqual(st, { name: 'حساب غير معروف — من جهاز آخر', bal: 5000, debts: 5000 });
+      assert.match(await p.text('#toast'), /حساب غير معروف/);
+      assert.strictEqual(await verdict(p, '#/report/trial'), 'الميزان متوازن ✓');
+      assert.strictEqual(await verdict(p, '#/report/balance'), 'الميزانية متوازنة ✓');
+    },
+  },
 ];

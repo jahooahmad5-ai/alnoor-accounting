@@ -183,7 +183,8 @@ const children = id => (accIx().kids.get(id ?? null) || []).slice();
 const isGroup = a => !!a && (a.group || accIx().kids.has(a.id));
 const isUnder = (id, root) => { let a = acc(id); while (a) { if (a.id === root) return true; a = acc(a.parent); } return false; };
 const descendants = id => { const out = [id]; children(id).forEach(c => out.push(...descendants(c.id))); return out; };
-const postable = () => db.accounts.filter(a => !isGroup(a)).sort(byCode);
+// الحساب «المحذوف» ما بينمسح من البيانات: بينأرشف (archived) وبيختفي من القوائم — هيك إذا جهاز تاني كان مسجّل عليه شي وهو بلا نت ما بيضيع
+const postable = () => db.accounts.filter(a => !isGroup(a) && !a.archived).sort(byCode);
 const cashAccounts = () => postable().filter(a => isUnder(a.id, 'cashGroup'));
 const customers = () => postable().filter(a => isUnder(a.id, 'customers'));
 const suppliers = () => postable().filter(a => isUnder(a.id, 'suppliers'));
@@ -220,12 +221,15 @@ function ensureWalkin() {
   let a = customers().find(x => x.walkin || x.id === 'walkin')
     || customers().find(x => String(x.name || '').replace(/\s+/g, ' ').trim() === WALKIN_NAME);
   if (a) { if (!a.walkin) { a.walkin = true; save(); } return a; }
+  // «زبون عام» مأرشف (من نسخة كانت بتسمح تحذفه): منرجّعه — ما منعمل واحد تاني بنفس الرقم
+  a = db.accounts.find(x => x.archived && (x.walkin || x.id === 'walkin'));
+  if (a) { delete a.archived; save(); return a; }
   const p = acc('customers'); if (!p) return null;
   a = { id: 'walkin', code: nextCode(p), name: WALKIN_NAME, type: p.type, parent: 'customers', group: false, walkin: true, phone: '', address: '', notes: 'زبون البيع المباشر — نقدي دائماً', aliases: [] };
   db.accounts.push(a); save();
   return a;
 }
-function treeOrder() { const out = []; const walk = (p, d) => children(p).forEach(a => { out.push({ a, d }); walk(a.id, d + 1); }); walk(null, 0); return out; }
+function treeOrder() { const out = []; const walk = (p, d) => children(p).forEach(a => { if (a.archived) return; out.push({ a, d }); walk(a.id, d + 1); }); walk(null, 0); return out; }
 function nextCode(p) {
   const kids = children(p.id);
   const w = kids.length ? Math.max(1, kids[0].code.length - p.code.length) : (['customers', 'suppliers'].includes(p.id) || p.code.length >= 3 ? 3 : 1);

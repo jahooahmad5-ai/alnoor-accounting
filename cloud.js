@@ -295,17 +295,13 @@ const Cloud = (() => {
       }
       st.collFullAt = Date.now();
     }
-    // الزباين/الموردين اللي ضافهن المندوب (مش بالسحابة) بينشالوا، وفواتيره وسنداته عليهن بتصير على «زبون عام»
+    // الزباين/الموردين اللي ضافهن المندوب (مش بالسحابة) بينشالوا من موبايله. فواتيره وسنداته عليهن ما منغيّرها (كانت تصير على «زبون عام»
+    // ويضيع صاحب الدين): موبايل المدير بيعمللهن «حساب غير معروف» بنفس الرقم وبيوصل لهون بالمزامنة
     if (seen && seen.has('customers')) {
       const loc = db.accounts.filter(a => !seen.has(a.id) && !a.group && a.id !== 'walkin' && !a.walkin && (isUnder(a.id, 'customers') || isUnder(a.id, 'suppliers')));
       if (loc.length) {
         const gone = new Set(loc.map(a => a.id));
         db.accounts = db.accounts.filter(a => !gone.has(a.id)); _acc = null;
-        const wk = ensureWalkin();
-        if (wk) {
-          db.invoices.forEach(i => { if (gone.has(i.party)) { i.party = wk.id; st.dirty['invoices/' + i.id] = 1; } });
-          db.vouchers.forEach(v => { if (gone.has(v.acc)) { v.acc = wk.id; st.dirty['vouchers/' + v.id] = 1; } });
-        }
         changed = true;
       }
     }
