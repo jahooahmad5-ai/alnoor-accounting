@@ -8,7 +8,9 @@ function sharedCloud() {
   const S = { rows: new Map(), clock: Date.UTC(2026, 11, 18, 7, 0, 0), rej: [], rejId: 0 };
   const now = () => new Date(S.clock += 1000).toISOString();
   const list = (u, key) => { const m = decodeURIComponent(u).match(new RegExp(key + '=in\\.\\(([^)]*)\\)')); return m ? m[1].split(',') : null; };
-  S.handler = fallback => route => {
+  // جهاز «بلا نت»: الطلبات بتفشل هون كمان (السحابة الوهمية بترد حتى لو الصفحة offline — مزامنة كانت شغّالة قبل ما ينقطع النت كانت ترفع)
+  S.handler = (fallback, isOff) => route => {
+    if (isOff && isOff()) return route.abort('internetdisconnected');
     const q = route.request(), u = q.url(), m = q.method();
     const json = (b, s = 200) => route.fulfill({ status: s, contentType: 'application/json', body: typeof b === 'string' ? b : JSON.stringify(b) });
     if (u.includes('/rest/v1/records')) {
@@ -34,14 +36,14 @@ function sharedCloud() {
 }
 const device = async (base, S) => {
   const p = await page(base, { cloud: { ...OWNER } });
-  await p.unroute(/supabase\.co/); await p.route(/supabase\.co/, S.handler(p.cloud.handler));
+  await p.unroute(/supabase\.co/); await p.route(/supabase\.co/, S.handler(p.cloud.handler, () => p.__off));
   await p.evaluate(() => { const t = toast; window.__toasts = []; toast = (m, x) => { __toasts.push(m); t(m, x); }; });
   return p;
 };
 // مزامنة كاملة: منستنى أي مزامنة شغّالة (مثلاً يلي بتبلّش لحالها لما يرجع النت) وبعدين وحدة يدوية
 const idle = p => p.waitForFunction(() => !Cloud.info().busy, null, { timeout: 15000 });
 const sync = async p => { await idle(p); await p.evaluate(() => Cloud.sync(true)); await idle(p); };
-const offline = (p, on) => p.context().setOffline(on);
+const offline = async (p, on) => { p.__off = on; await p.context().setOffline(on); };
 const setup = async (A, B) => {
   await A.evaluate(() => {
     db.accounts.push({ id: 'c1', code: '112001', name: 'زبون', type: 'asset', parent: 'customers', group: false });
