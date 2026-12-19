@@ -89,8 +89,7 @@ V.settings = (id, q, view) => {
     posqr: () => posQR(),
     export: () => {
       const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `daftar-backup-${today()}.json`;
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      Files.download(blob, `daftar-backup-${today()}.json`);
     },
     reset: async () => {
       const cloud = !!(window.Cloud && Cloud.info().company);

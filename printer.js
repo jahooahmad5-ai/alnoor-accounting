@@ -469,33 +469,55 @@ const Receipt = (() => {
     const nm = a && !(typeof isWalkin === 'function' && isWalkin(a.id)) ? ' ' + a.name : '';
     return `${docKind(d)} [${d.no}]${nm}`.replace(/[\\/:*?"<>|\n\r\t]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf';
   }
+  /* أدوات صفحات A4 المشتركة (PDF الفاتورة والسند وكشف الديون) */
+  const A4 = { L: AM, R: A4W - AM, TW: A4W - 2 * AM, BOT: A4H - AM - 60 };
+  const a4Font = (sz, b) => `${b ? 'bold ' : ''}${sz}px ${FONT}`;
+  // صفحة بيضا جديدة (بتنضاف لـ pages) — بترجع أداة الرسم
+  function a4Page(pages) {
+    const c = document.createElement('canvas'); c.width = A4W; c.height = A4H; const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, A4W, A4H); x.fillStyle = '#000'; x.strokeStyle = '#000';
+    x.textBaseline = 'middle'; x.direction = 'rtl'; x.lineWidth = 1.5; pages.push(c); return x;
+  }
+  // نص بسطر واحد: إذا ما وسع بيصغر الخط شوي وبعدين بيتقص بـ «…» — o.dir: 'ltr' لأرقام الهواتف حتى ما تنقلب
+  function a4Text(x, str, xx, yy, o, def) {
+    let t = String(str ?? ''), sz = o.size || def; const max = o.max || 1e9;
+    x.font = a4Font(sz, o.bold); while (sz > (o.size || def) * 0.75 && x.measureText(t).width > max) x.font = a4Font(--sz, o.bold);
+    if (x.measureText(t).width > max) { while (t.length > 1 && x.measureText(t + '…').width > max) t = t.slice(0, -1); t += '…'; }
+    if (o.dir) x.direction = o.dir;
+    x.textAlign = o.align || 'right'; x.fillStyle = o.color || '#000'; x.fillText(t, xx, yy); x.fillStyle = '#000';
+    if (o.dir) x.direction = 'rtl';
+  }
+  // تقسيم نص طويل لأسطر بعرض max
+  function a4Wrap(x, str, max, sz, b) {
+    x.font = a4Font(sz, b); const out = [];
+    String(str ?? '').split(/\n/).forEach(para => {
+      let cur = '';
+      for (const w of para.trim().split(/\s+/)) { if (!w) continue; const tr = cur ? cur + ' ' + w : w; if (x.measureText(tr).width > max && cur) { out.push(cur); cur = w; } else cur = tr; }
+      out.push(cur);
+    });
+    return out.length ? out : [''];
+  }
+  // تذييل كل صفحة: للاستفسار، تاريخ الطباعة، ورقم الصفحة
+  function a4Footer(pages) {
+    const s = db.settings, now = new Date(), { L, R, TW } = A4;
+    pages.forEach((c, i) => {
+      const x = c.getContext('2d'); x.direction = 'rtl'; x.textBaseline = 'middle';
+      x.fillStyle = '#000'; x.fillRect(L, A4H - AM - 40, TW, 1.5);
+      a4Text(x, s.phone ? `للاستفسار: ${s.phone}` : s.company, R, A4H - AM - 12, { size: 19, max: TW / 2 }, 19);
+      a4Text(x, `تاريخ الطباعة ${today()} ${now.toTimeString().slice(0, 5)}`, A4W / 2, A4H - AM - 12, { size: 19, align: 'center' }, 19);
+      a4Text(x, `صفحة ${i + 1} من ${pages.length}`, L, A4H - AM - 12, { size: 19, align: 'left' }, 19);
+    });
+  }
+
   function a4Pages(d) {
     const s = db.settings, isV = isVoucher(d), a = acc(isV ? d.acc : d.party), cs = s.currency || 'ل.س';
     const walk = !a || (typeof isWalkin === 'function' && isWalkin(a.id));
-    const L = AM, R = A4W - AM, TW = R - L, BOT = A4H - AM - 60;
+    const { L, R, TW, BOT } = A4;
     const pages = []; let x, y;
-    const F = (sz, b) => `${b ? 'bold ' : ''}${sz}px ${FONT}`;
-    const newPage = () => {
-      const c = document.createElement('canvas'); c.width = A4W; c.height = A4H; x = c.getContext('2d');
-      x.fillStyle = '#fff'; x.fillRect(0, 0, A4W, A4H); x.fillStyle = '#000'; x.strokeStyle = '#000';
-      x.textBaseline = 'middle'; x.direction = 'rtl'; x.lineWidth = 1.5; pages.push(c); y = AM;
-    };
-    // نص بسطر واحد، وإذا ما وسع بيصغر الخط شوي وبعدين بيتقص بـ «…»
-    const T = (str, xx, yy, o = {}) => {
-      let t = String(str ?? ''), sz = o.size || 24; const max = o.max || 1e9;
-      x.font = F(sz, o.bold); while (sz > (o.size || 24) * 0.75 && x.measureText(t).width > max) x.font = F(--sz, o.bold);
-      if (x.measureText(t).width > max) { while (t.length > 1 && x.measureText(t + '…').width > max) t = t.slice(0, -1); t += '…'; }
-      x.textAlign = o.align || 'right'; x.fillStyle = o.color || '#000'; x.fillText(t, xx, yy); x.fillStyle = '#000';
-    };
-    const wrap = (str, max, sz, b) => {
-      x.font = F(sz, b); const out = [];
-      String(str ?? '').split(/\n/).forEach(para => {
-        let cur = '';
-        for (const w of para.trim().split(/\s+/)) { if (!w) continue; const tr = cur ? cur + ' ' + w : w; if (x.measureText(tr).width > max && cur) { out.push(cur); cur = w; } else cur = tr; }
-        out.push(cur);
-      });
-      return out.length ? out : [''];
-    };
+    const F = a4Font;
+    const newPage = () => { x = a4Page(pages); y = AM; };
+    const T = (str, xx, yy, o = {}) => a4Text(x, str, xx, yy, o, 24);
+    const wrap = (str, max, sz, b) => a4Wrap(x, str, max, sz, b);
     const box = (x0, y0, w, h, fill) => { if (fill) { x.fillStyle = fill; x.fillRect(x0, y0, w, h); x.fillStyle = '#000'; } x.strokeRect(x0, y0, w, h); };
 
     /* الرأس: يمين = جدول (التاريخ، التوقيت، الرقم، العملة) — النص = الشعار — يسار = الشركة */
@@ -645,15 +667,7 @@ const Receipt = (() => {
       y += 20;
       tail(['توقيع المستلم', 'توقيع المحاسب']);
     }
-    // تذييل كل صفحة: تاريخ الطباعة، رقم التواصل، ورقم الصفحة
-    const now = new Date();
-    pages.forEach((c, i) => {
-      x = c.getContext('2d'); x.direction = 'rtl'; x.textBaseline = 'middle';
-      x.fillStyle = '#000'; x.fillRect(L, A4H - AM - 40, TW, 1.5);
-      T(s.phone ? `للاستفسار: ${s.phone}` : s.company, R, A4H - AM - 12, { size: 19, max: TW / 2 });
-      T(`تاريخ الطباعة ${today()} ${now.toTimeString().slice(0, 5)}`, A4W / 2, A4H - AM - 12, { size: 19, align: 'center' });
-      T(`صفحة ${i + 1} من ${pages.length}`, L, A4H - AM - 12, { size: 19, align: 'left' });
-    });
+    a4Footer(pages);
     return pages;
   }
   async function pdfA4(d) {
@@ -665,23 +679,11 @@ const Receipt = (() => {
      list: [{ a: حساب الزبون, bal, age, lastPay }] (من debtors) */
   function debtsPages(list) {
     const s = db.settings, cs = s.currency || 'ل.س';
-    const L = AM, R = A4W - AM, TW = R - L, BOT = A4H - AM - 60, rh = 44;
+    const { L, R, TW, BOT } = A4, rh = 44;
     const total = r2(list.reduce((t, d) => t + d.bal, 0));
     const pages = []; let x, y;
-    const F = (sz, b) => `${b ? 'bold ' : ''}${sz}px ${FONT}`;
-    const newPage = () => {
-      const c = document.createElement('canvas'); c.width = A4W; c.height = A4H; x = c.getContext('2d');
-      x.fillStyle = '#fff'; x.fillRect(0, 0, A4W, A4H); x.fillStyle = '#000'; x.strokeStyle = '#000';
-      x.textBaseline = 'middle'; x.direction = 'rtl'; x.lineWidth = 1.5; pages.push(c); y = AM;
-    };
-    // نص بسطر واحد (بيصغر شوي وبعدين بيتقص بـ «…» إذا ما وسع) — dir: 'ltr' لأرقام الهواتف حتى ما تنقلب
-    const T = (str, xx, yy, o = {}) => {
-      let t = String(str ?? ''), sz = o.size || 22; const max = o.max || 1e9;
-      x.font = F(sz, o.bold); while (sz > (o.size || 22) * 0.75 && x.measureText(t).width > max) x.font = F(--sz, o.bold);
-      if (x.measureText(t).width > max) { while (t.length > 1 && x.measureText(t + '…').width > max) t = t.slice(0, -1); t += '…'; }
-      x.direction = o.dir || 'rtl'; x.textAlign = o.align || 'right'; x.fillStyle = o.color || '#000';
-      x.fillText(t, xx, yy); x.fillStyle = '#000'; x.direction = 'rtl';
-    };
+    const newPage = () => { x = a4Page(pages); y = AM; };
+    const T = (str, xx, yy, o = {}) => a4Text(x, str, xx, yy, o, 22);
     // الأعمدة من اليمين لليسار (مجموع العروض = عرض الصفحة)
     const cols = [['#', 64], ['الزبون', 390], ['الهاتف', 230], [`الدين (${cs})`, 190], ['عمر الدين', 112], ['آخر دفعة', 126]];
     const row = (vals, o = {}) => {
@@ -716,15 +718,7 @@ const Receipt = (() => {
     });
     if (y + rh > BOT) more();
     row(['', 'الإجمالي', '', fmt(total), '', ''], { fill: GRAY, bold: 1, size: 24 });
-    // تذييل كل صفحة: للاستفسار، تاريخ الطباعة، ورقم الصفحة
-    const now = new Date();
-    pages.forEach((c, i) => {
-      x = c.getContext('2d'); x.direction = 'rtl'; x.textBaseline = 'middle';
-      x.fillStyle = '#000'; x.fillRect(L, A4H - AM - 40, TW, 1.5);
-      T(s.phone ? `للاستفسار: ${s.phone}` : s.company, R, A4H - AM - 12, { size: 19, max: TW / 2 });
-      T(`تاريخ الطباعة ${today()} ${now.toTimeString().slice(0, 5)}`, A4W / 2, A4H - AM - 12, { size: 19, align: 'center' });
-      T(`صفحة ${i + 1} من ${pages.length}`, L, A4H - AM - 12, { size: 19, align: 'left' });
-    });
+    a4Footer(pages);
     return pages;
   }
   async function debtsPdf(list) {
@@ -767,9 +761,7 @@ const Receipt = (() => {
     return new Blob(parts, { type: 'application/pdf' });
   }
   async function shareFile(blob, name) {
-    const f = new File([blob], name, { type: blob.type });
-    if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch (e) { /* انلغت */ } return; }
-    const u = URL.createObjectURL(blob), el = document.createElement('a'); el.href = u; el.download = name; el.click(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+    await Files.shareOrDownload(new File([blob], name, { type: blob.type }));
   }
 
   /* ---------- الواجهة ---------- */
@@ -815,8 +807,7 @@ const Receipt = (() => {
     $('#rcPdf', d).onclick = async () => { try { toast('📄 جارٍ تجهيز ملف PDF…'); shareFile(await pdfA4(inv), pdfName(inv)); } catch (e) { toast('تعذّر إنشاء ملف PDF: ' + (e && e.message || e), 1); } };
     $('#rcShare', d).onclick = () => canvas.toBlob(async blob => {
       const f = new File([blob], `${isV ? 'سند' : 'فاتورة'}-${inv.no}.png`, { type: 'image/png' });
-      if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch (e) {} }
-      else { const u = URL.createObjectURL(blob), el = document.createElement('a'); el.href = u; el.download = f.name; el.click(); setTimeout(() => URL.revokeObjectURL(u), 3000); }
+      await Files.shareOrDownload(f);
     }, 'image/png');
   }
   /* ---------- طباعة مباشرة مع الحفظ (بلوتوث من المتصفح) ---------- */

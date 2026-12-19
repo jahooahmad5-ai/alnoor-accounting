@@ -86,7 +86,7 @@ async function autoBackupCard(el) {
     const it = list.find(x => x.k === b.dataset.k); if (!it) return;
     if (b.dataset.bk === 'dl') {
       const f = new File([it.raw.length ? JSON.stringify(JSON.parse(it.raw).db, null, 1) : ''], `النور-نسخة-${it.k.slice(4)}.json`, { type: 'application/json' });
-      const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+      Files.download(f);
       return;
     }
     const label = it.k === 'bak:pre' ? 'الحالة التي كانت قبل آخر استرجاع' : 'يوم ' + it.k.slice(4);
@@ -137,7 +137,7 @@ async function cloudBackupCard(el) {
     b.disabled = false;
     if (b.dataset.cb === 'dl') {
       const f = new File([JSON.stringify(d, null, 1)], `النور-نسخة-سحابة-${day}.json`, { type: 'application/json' });
-      const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+      Files.download(f);
       return;
     }
     if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return toast('النسخة تالفة', 1);
@@ -166,15 +166,11 @@ function backupShare() {
       Object.entries(data).forEach(([n, rows]) => { const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ '': 'لا توجد بيانات' }]); ws['!views'] = [{ RTL: true }]; XLSX.utils.book_append_sheet(wb, ws, n); });
       out.push(new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], `النور-${stamp}.xlsx`));
     } catch (e) { out.push(...csvs); }
-    out.forEach((f, k) => setTimeout(() => { const u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000); }, k * 500));
+    out.forEach((f, k) => setTimeout(() => Files.download(f), k * 500));
     done('✓ نُزّلت ملفات النسخة الاحتياطية في مجلد التنزيلات — ارفعها إلى درايف');
   };
   // المشاركة لازم تبلّش فوراً بعد الكبسة (بلا انتظار) وإلا كروم بيرفض
-  if (navigator.share && navigator.canShare && navigator.canShare({ files })) {
-    navigator.share({ files, title: 'نسخة احتياطية — ' + APP_NAME })
-      .then(() => done('✓ انحفظت النسخة الاحتياطية'))
-      .catch(e => { if (e && e.name === 'AbortError') return; download(); });
-    return;
-  }
-  download();
+  if (!Files.canShare(files)) return download();
+  Files.share(files, { title: 'نسخة احتياطية — ' + APP_NAME })
+    .then(r => (r === 'shared' ? done('✓ انحفظت النسخة الاحتياطية') : r !== 'cancel' && download()));
 }

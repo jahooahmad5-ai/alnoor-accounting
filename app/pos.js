@@ -125,15 +125,15 @@ async function waShareDoc(kind, d, onSent, mode) {
   // الصورة: اسمها بالإنجليزي (بعض الأجهزة بتغيّر الأسماء العربية لـ «download»)
   const pdf = mode === 'pdf', type = pdf ? 'application/pdf' : 'image/png';
   const name = pdf && Receipt.pdfName ? Receipt.pdfName(d) : `${kind === 'invoices' ? 'invoice' : d.type === 'receipt' ? 'receipt' : 'payment'}-${d.no}.${pdf ? 'pdf' : 'png'}`, file = new File([blob], name, { type });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+  if (Files.canShare([file])) {
     if (a) toast(`📤 اختر محادثة «${a.name}» من واتساب`);
-    try { await navigator.share(pdf ? { files: [file] } : { files: [file], text: waCaption(kind, d) }); if (onSent) onSent(); }
-    catch (e) { if (!e || e.name !== 'AbortError') { toast('تعذّرت مشاركة الصورة — ستُرسل نصاً', 1); waSend(a, waTextFor(kind, d), onSent); } }
+    const r = await Files.share([file], pdf ? {} : { text: waCaption(kind, d) });
+    if (r === 'shared') { if (onSent) onSent(); }
+    else if (r !== 'cancel') { toast('تعذّرت مشاركة الصورة — ستُرسل نصاً', 1); waSend(a, waTextFor(kind, d), onSent); }
     return;
   }
   // جهاز ما بيدعم مشاركة الصور (متل الكمبيوتر): منزّل الصورة ومنفتح محادثة الزبون لترفقها
-  const u = URL.createObjectURL(blob), el = document.createElement('a'); el.href = u; el.download = name;
-  document.body.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+  Files.download(file);
   toast(mode === 'pdf' ? '📄 نزل الـ PDF — ارفقه بمحادثة الزبون' : '🖼 نزلت الصورة — ارفقها بمحادثة الزبون', 1);
   waSend(a, waCaption(kind, d), onSent);
 }

@@ -247,23 +247,15 @@ function exportDebts() {
     xls: debtsXlsx(list).then(b => new File([b], base + '.xlsx', { type: b.type })),
   };
   Object.values(ready).forEach(p => p.catch(() => {}));
-  const download = file => {
-    const u = URL.createObjectURL(file), el = document.createElement('a');
-    el.href = u; el.download = file.name; document.body.appendChild(el); el.click(); el.remove();
-    setTimeout(() => URL.revokeObjectURL(u), 3000);
-    msg(`✓ انحفظ «${file.name}» بالتنزيلات`);
-  };
   const send = async (k, btn) => {
     let file;
     try { msg('⏳ جارٍ تجهيز الملف…'); file = await ready[k]; } catch (e) { return msg('❌ تعذّر تجهيز الملف: ' + ((e && e.message) || e)); }
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); return msg('✓ تمت المشاركة'); } catch (e) {
-        if (e && e.name === 'AbortError') return msg('انلغت المشاركة');
-        // التجهيز طوّل والمتصفح ما عاد يقبل المشاركة من هالكبسة: كبسة تانية بتبعته دغري (الملف صار جاهز)
-        if (e && e.name === 'NotAllowedError') { btn.textContent = '📤 الملف جاهز — اضغط للمشاركة'; return msg('✓ الملف جاهز — اضغط مرة تانية للمشاركة'); }
-      }
-    }
-    download(file);
+    const r = await Files.share([file]);
+    if (r === 'shared') return msg('✓ تمت المشاركة');
+    if (r === 'cancel') return msg('انلغت المشاركة');
+    // التجهيز طوّل والمتصفح ما عاد يقبل المشاركة من هالكبسة: كبسة تانية بتبعته دغري (الملف صار جاهز)
+    if (r === 'denied') { btn.textContent = '📤 الملف جاهز — اضغط للمشاركة'; return msg('✓ الملف جاهز — اضغط مرة تانية للمشاركة'); }
+    Files.download(file); msg(`✓ انحفظ «${file.name}» بالتنزيلات`);
   };
   $('#exPdf', f).onclick = e => send('pdf', e.currentTarget);
   $('#exXls', f).onclick = e => send('xls', e.currentTarget);
