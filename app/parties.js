@@ -213,6 +213,61 @@ function settleDebt(id) {
   };
   f.oninput = f.onchange = upd; upd();
 }
+// ملف Excel بكل ديون الزبائن (للـ Drive أو الواتساب)
+async function debtsXlsx(list) {
+  await loadXlsx();
+  const C = cur(), total = r2(list.reduce((s, d) => s + d.bal, 0)), amt = `الدين (${C})`;
+  const rows = list.map((d, i) => ({ '#': i + 1, 'الزبون': d.a.name, 'الهاتف': d.a.phone || '', [amt]: d.bal, 'عمر الدين (يوم)': d.age || 0,
+    'أقدم دين باقي': d.oldest || '', 'آخر دفعة': d.lastPay || 'لم يدفع', 'موعد الدفع': d.promise || '', 'سقف الدين': d.limit || '' }));
+  rows.push({ '#': '', 'الزبون': 'الإجمالي', 'الهاتف': '', [amt]: total });
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!views'] = [{ RTL: true }];
+  ws['!cols'] = [5, 28, 18, 14, 14, 13, 13, 13, 12].map(wch => ({ wch }));
+  const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
+  XLSX.utils.book_append_sheet(wb, ws, 'ديون الزبائن');
+  return new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+// «📤 تصدير» بصفحة الديون: كل الزبائن المديونين بملف PDF أو Excel، ومن قائمة المشاركة بتختار واتساب أو Drive
+function exportDebts() {
+  const list = debtors().sort((x, y) => y.bal - x.bal);
+  if (!list.length) return toast('لا توجد ديون للتصدير', 1);
+  const total = r2(list.reduce((s, d) => s + d.bal, 0));
+  const base = `ديون الزبائن — ${db.settings.company || APP_NAME} ${today()}`.replace(/[\\/:*?"<>|\n\r\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const f = modal('📤 تصدير ديون الزبائن', `
+    <p class="exp-sum"><b>${list.length}</b> زبون مدين — الإجمالي <b>${fmt(total)} ${esc(cur())}</b></p>
+    <div class="rc-ways">
+      <button type="button" class="btn pri" id="exPdf">📄 ملف PDF</button>
+      <button type="button" class="btn" id="exXls">📊 ملف Excel</button>
+    </div>
+    <p class="muted" id="exMsg" style="margin:10px 0 0">بتطلع قائمة المشاركة: اختار <b>واتساب</b> لتبعته، أو <b>Drive</b> لتحفظه.</p>`);
+  const msg = t => { const m = $('#exMsg', f); if (m) m.textContent = t; };
+  // الملفات بتتجهّز من أول ما تنفتح النافذة، حتى المشاركة تبلّش دغري مع الكبسة (المتصفح بيرفضها إذا تأخرت)
+  const ready = {
+    pdf: Receipt.debtsPdf(list).then(b => new File([b], base + '.pdf', { type: 'application/pdf' })),
+    xls: debtsXlsx(list).then(b => new File([b], base + '.xlsx', { type: b.type })),
+  };
+  Object.values(ready).forEach(p => p.catch(() => {}));
+  const download = file => {
+    const u = URL.createObjectURL(file), el = document.createElement('a');
+    el.href = u; el.download = file.name; document.body.appendChild(el); el.click(); el.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 3000);
+    msg(`✓ انحفظ «${file.name}» بالتنزيلات`);
+  };
+  const send = async (k, btn) => {
+    let file;
+    try { msg('⏳ جارٍ تجهيز الملف…'); file = await ready[k]; } catch (e) { return msg('❌ تعذّر تجهيز الملف: ' + ((e && e.message) || e)); }
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return msg('✓ تمت المشاركة'); } catch (e) {
+        if (e && e.name === 'AbortError') return msg('انلغت المشاركة');
+        // التجهيز طوّل والمتصفح ما عاد يقبل المشاركة من هالكبسة: كبسة تانية بتبعته دغري (الملف صار جاهز)
+        if (e && e.name === 'NotAllowedError') { btn.textContent = '📤 الملف جاهز — اضغط للمشاركة'; return msg('✓ الملف جاهز — اضغط مرة تانية للمشاركة'); }
+      }
+    }
+    download(file);
+  };
+  $('#exPdf', f).onclick = e => send('pdf', e.currentTarget);
+  $('#exXls', f).onclick = e => send('xls', e.currentTarget);
+}
 V.debts = (id, q, view) => {
   const all = debtors();
   const f = ['30', '60', '90', 'due', 'limit'].includes(q.f) ? q.f : 'all';
@@ -256,7 +311,7 @@ V.debts = (id, q, view) => {
   }).join('');
   const due = cnt(promiseDue);
   const kOld = v => (oldOn() && v ? `<small class="muted cp-sub">بالقديم ${oldAmt(v)}</small>` : '');
-  view.innerHTML = head('💳 الديون', `<button class="btn pri" data-act="add">➕ إضافة دين</button><a class="btn" href="#/parties?t=c">👥 كل العملاء</a>`) + `
+  view.innerHTML = head('💳 الديون', `<button class="btn pri" data-act="add">➕ إضافة دين</button>${all.length ? '<button class="btn" data-act="export">📤 تصدير الديون</button>' : ''}<a class="btn" href="#/parties?t=c">👥 كل العملاء</a>`) + `
     <div class="kpis k2">
       ${kpi('إجمالي الديون لنا', `${fmt(total)} <small>${C}</small>${kOld(total)}`, 'p')}
       ${kpi('عدد المديونين', all.length, 'g')}
@@ -278,5 +333,6 @@ V.debts = (id, q, view) => {
     setup: id => { const a = acc(id); if (a) debtSetup(a); },
     add: id => addDebt(id),
     settle: id => settleDebt(id),
+    export: () => exportDebts(),
   });
 };

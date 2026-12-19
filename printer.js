@@ -661,6 +661,77 @@ const Receipt = (() => {
     return pdfBlob(a4Pages(d), { wmm: 210, hmm: 297, q: 0.9 });
   }
 
+  /* ---------- كشف ديون الزبائن (A4) للواتساب و Drive: كل المديونين بجدول، ورأس الجدول بيتكرر بكل صفحة ----------
+     list: [{ a: حساب الزبون, bal, age, lastPay }] (من debtors) */
+  function debtsPages(list) {
+    const s = db.settings, cs = s.currency || 'ل.س';
+    const L = AM, R = A4W - AM, TW = R - L, BOT = A4H - AM - 60, rh = 44;
+    const total = r2(list.reduce((t, d) => t + d.bal, 0));
+    const pages = []; let x, y;
+    const F = (sz, b) => `${b ? 'bold ' : ''}${sz}px ${FONT}`;
+    const newPage = () => {
+      const c = document.createElement('canvas'); c.width = A4W; c.height = A4H; x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, A4W, A4H); x.fillStyle = '#000'; x.strokeStyle = '#000';
+      x.textBaseline = 'middle'; x.direction = 'rtl'; x.lineWidth = 1.5; pages.push(c); y = AM;
+    };
+    // نص بسطر واحد (بيصغر شوي وبعدين بيتقص بـ «…» إذا ما وسع) — dir: 'ltr' لأرقام الهواتف حتى ما تنقلب
+    const T = (str, xx, yy, o = {}) => {
+      let t = String(str ?? ''), sz = o.size || 22; const max = o.max || 1e9;
+      x.font = F(sz, o.bold); while (sz > (o.size || 22) * 0.75 && x.measureText(t).width > max) x.font = F(--sz, o.bold);
+      if (x.measureText(t).width > max) { while (t.length > 1 && x.measureText(t + '…').width > max) t = t.slice(0, -1); t += '…'; }
+      x.direction = o.dir || 'rtl'; x.textAlign = o.align || 'right'; x.fillStyle = o.color || '#000';
+      x.fillText(t, xx, yy); x.fillStyle = '#000'; x.direction = 'rtl';
+    };
+    // الأعمدة من اليمين لليسار (مجموع العروض = عرض الصفحة)
+    const cols = [['#', 64], ['الزبون', 390], ['الهاتف', 230], [`الدين (${cs})`, 190], ['عمر الدين', 112], ['آخر دفعة', 126]];
+    const row = (vals, o = {}) => {
+      let xr = R;
+      if (o.fill) { x.fillStyle = o.fill; x.fillRect(L, y, TW, rh); x.fillStyle = '#000'; }
+      cols.forEach(([, w], i) => {
+        x.strokeRect(xr - w, y, w, rh);
+        T(vals[i], xr - 12, y + rh / 2, { size: o.size || 22, bold: o.bold || (i === 3 && !o.head), max: w - 22, dir: i === 2 && !o.head ? 'ltr' : 'rtl' });
+        xr -= w;
+      });
+      y += rh;
+    };
+    const thead = () => row(cols.map(c => c[0]), { fill: PEACH, bold: 1, head: 1 });
+    // الرأس: الشركة يمين، والتاريخ والشعار يسار، وبعدين العنوان والملخّص
+    const header = () => {
+      let cy = y + 22;
+      T(s.company, R, cy, { size: 34, bold: 1, max: TW * 0.62 }); cy += 48;
+      [s.address, s.phone ? 'هاتف: ' + s.phone : ''].filter(t => String(t || '').trim()).forEach(t => { T(t, R, cy, { size: 22, max: TW * 0.62 }); cy += 34; });
+      T(`بتاريخ: ${today()}`, L, y + 22, { size: 22, align: 'left' });
+      let ly = y + 50;
+      if (logoImg) { const h = 100, w = Math.min(220, logoImg.width * h / logoImg.height), hh = logoImg.height * w / logoImg.width; x.drawImage(logoImg, L, ly, w, hh); ly += hh; }
+      y = Math.max(cy, ly) + 12;
+      x.fillRect(L, y, TW, 2); y += 40;
+      T('كشف ديون الزبائن', A4W / 2, y, { size: 34, bold: 1, align: 'center' }); y += 52;
+      T(`عدد الزبائن المدينين: ${list.length} — إجمالي الديون: ${fmt(total)} ${cs}`, A4W / 2, y, { size: 24, bold: 1, align: 'center', max: TW }); y += 44;
+    };
+    const more = () => { newPage(); T('تابع — كشف ديون الزبائن', R, y + 16, { size: 22, bold: 1 }); y += 50; thead(); };
+    newPage(); header(); thead();
+    list.forEach((d, i) => {
+      if (y + rh > BOT) more();
+      row([i + 1, d.a.name, d.a.phone || '', fmt(d.bal), d.age ? `${d.age} يوم` : 'من اليوم', d.lastPay || 'لم يدفع'], { fill: i % 2 ? '#f5f5f5' : '' });
+    });
+    if (y + rh > BOT) more();
+    row(['', 'الإجمالي', '', fmt(total), '', ''], { fill: GRAY, bold: 1, size: 24 });
+    // تذييل كل صفحة: للاستفسار، تاريخ الطباعة، ورقم الصفحة
+    const now = new Date();
+    pages.forEach((c, i) => {
+      x = c.getContext('2d'); x.direction = 'rtl'; x.textBaseline = 'middle';
+      x.fillStyle = '#000'; x.fillRect(L, A4H - AM - 40, TW, 1.5);
+      T(s.phone ? `للاستفسار: ${s.phone}` : s.company, R, A4H - AM - 12, { size: 19, max: TW / 2 });
+      T(`تاريخ الطباعة ${today()} ${now.toTimeString().slice(0, 5)}`, A4W / 2, A4H - AM - 12, { size: 19, align: 'center' });
+      T(`صفحة ${i + 1} من ${pages.length}`, L, A4H - AM - 12, { size: 19, align: 'left' });
+    });
+    return pages;
+  }
+  async function debtsPdf(list) {
+    await loadLogo();
+    return pdfBlob(debtsPages(list), { wmm: 210, hmm: 297, q: 0.9 });
+  }
+
   /* ---------- PDF: صفحة وحدة بعرض ورق الإيصال، فيها صورة الإيصال (بلا مكتبات وبيشتغل بلا نت) ---------- */
   // canvas: صورة وحدة (صفحة بعرض ورق الإيصال) — أو مصفوفة صور، كل وحدة صفحة (o.wmm × o.hmm، متل A4)
   function pdfBlob(canvas, o = {}) {
@@ -768,6 +839,6 @@ const Receipt = (() => {
       else { toast(`❌ تعذّرت الطباعة بالبلوتوث — ${nm} محفوظ${isVoucher(inv) ? '' : 'ة'}، جرّب طريقة أخرى`, 1); open(inv); }
     }
   }
-  return { open, pdfBlob, printDirect, warm, pill, build: (inv, opt) => make(inv, opt), buildVoucher, picture, pdf: pdfDoc, pdfA4, pdfName, a4Pages, escpos, loadLogo, balances, vBalances };
+  return { open, pdfBlob, printDirect, warm, pill, build: (inv, opt) => make(inv, opt), buildVoucher, picture, pdf: pdfDoc, pdfA4, pdfName, a4Pages, debtsPages, debtsPdf, escpos, loadLogo, balances, vBalances };
 })();
 window.Receipt = Receipt;

@@ -240,4 +240,45 @@ module.exports = [
       assert.strictEqual(await p.inputValue('#dlg [name=name]'), 'أحمد');
     },
   },
+  {
+    name: '📤 تصدير الديون (بصفحة الديون): ملف PDF وملف Excel فيهن كل المديونين بالمشاركة (واتساب/Drive)، وتنزيل إذا ما في مشاركة',
+    fn: async base => {
+      const p = await page(base, { cloud: OWNER });
+      await setup(p);
+      // المشاركة: منلتقط الملف يلي كان رح يروح للواتساب أو Drive
+      await p.evaluate(() => { window.__shared = []; navigator.canShare = () => true; navigator.share = async d => { window.__shared.push(d.files[0]); }; });
+      await p.go('#/debts');
+      assert.strictEqual(await p.locator('#view [data-act=export]').count(), 1, 'زر «تصدير الديون» لازم يكون بصفحة الديون');
+      await p.click('#view [data-act=export]'); await p.waitForTimeout(300);
+      assert.match(await p.locator('#dlg').innerText(), /2 زبون مدين — الإجمالي 5,000/);
+      const shared = n => p.waitForFunction(k => window.__shared.length >= k, n, { timeout: 10000 });
+      // PDF
+      await p.click('#exPdf'); await shared(1);
+      const pdf = await p.evaluate(async () => { const f = window.__shared[0]; const t = new TextDecoder('latin1').decode(await f.arrayBuffer()); return { name: f.name, type: f.type, head: t.slice(0, 8), pages: (t.match(/\/Count (\d+)/) || [])[1] }; });
+      assert.match(pdf.name, /^ديون الزبائن — .+ \d{4}-\d{2}-\d{2}\.pdf$/);
+      assert.deepStrictEqual([pdf.type, pdf.head, pdf.pages], ['application/pdf', '%PDF-1.4', '1']);
+      // Excel: المديونين بس (خالد مسدّد ما بيطلع)، الأكبر أول، وسطر الإجمالي
+      await p.click('#exXls'); await shared(2);
+      const rows = await p.evaluate(async () => {
+        const f = window.__shared[1], wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+        return { name: f.name, sheet: wb.SheetNames[0], rows: XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]).map(r => [r['الزبون'], r['الهاتف'] || '', r['الدين (ل.س)'], r['عمر الدين (يوم)'] ?? '']) };
+      });
+      assert.match(rows.name, /\.xlsx$/);
+      assert.strictEqual(rows.sheet, 'ديون الزبائن');
+      assert.deepStrictEqual(rows.rows, [['أحمد', '0933123456', 4000, 40], ['سمير', '', 1000, 2], ['الإجمالي', '', 5000, '']]);
+      // المتصفح رفض المشاركة لأن التجهيز طوّل: الزر بيصير «الملف جاهز» والكبسة التانية بتبعته
+      await p.evaluate(() => { let n = 0; navigator.share = async d => { if (!n++) { const e = new Error('no gesture'); e.name = 'NotAllowedError'; throw e; } window.__shared.push(d.files[0]); }; });
+      await p.click('#exPdf'); await p.waitForTimeout(300);
+      assert.match(await p.locator('#exPdf').innerText(), /الملف جاهز/);
+      await p.click('#exPdf'); await shared(3);
+      // متصفح بلا مشاركة ملفات (كمبيوتر): بينزل الملف (الاسم من رابط التنزيل نفسه — كروم بلا لغة UTF-8 بيسمّيه «download»)
+      await p.evaluate(() => { navigator.canShare = undefined; const c = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { (window.__dl = window.__dl || []).push(this.download); return c.call(this); }; });
+      const dl = p.waitForEvent('download', { timeout: 10000 });
+      await p.click('#exXls');
+      const file = require('fs').readFileSync(await (await dl).path());
+      assert.strictEqual(file.slice(0, 2).toString(), 'PK', 'ملف Excel (xlsx) صحيح');
+      assert.match((await p.evaluate(() => window.__dl || []))[0] || '', /^ديون الزبائن — .+ \d{4}-\d{2}-\d{2}\.xlsx$/);
+      assert.deepStrictEqual(p.errors, []);
+    },
+  },
 ];
