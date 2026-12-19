@@ -1,7 +1,7 @@
 'use strict';
 // دفتر — صفحات الأقسام: المبيعات، المشتريات، المرتجعات، إدارة المخزون، الصندوق والحسابات
 // كل صفحة: أرقام القسم بلمحة + كل عمليات القسم بنقرة وحدة + آخر الحركات
-// (جزء من app.js — الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض)
+// (الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض — الترتيب مشروح بالـ README)
 
 const hub = (href, icon, title, sub, cls = '') => `<a class="hub ${cls}" href="${href}"><i>${ico(icon)}</i><div><b>${title}</b><small>${sub}</small></div></a>`;
 const hubHead = (title, sub, acts = '') => `<div class="ph hub-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="acts">${acts}</div></div>`;

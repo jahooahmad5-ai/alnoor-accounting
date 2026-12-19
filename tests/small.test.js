@@ -180,22 +180,35 @@ module.exports = [
     name: 'رقم الإصدار يلي بيطلع بالبرنامج = رقم النسخة بـ index.html (لما يتحدث البرنامج بيبيّن الرقم الجديد)',
     fn: async () => {
       const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
-      const ver = fs.readFileSync(path.join(root, 'app.js'), 'utf8').match(/const APP_VERSION = '([\d.]+)'/)[1];
+      const ver = fs.readFileSync(path.join(root, 'core/app.js'), 'utf8').match(/const APP_VERSION = '([\d.]+)'/)[1];
       const vs = [...new Set([...fs.readFileSync(path.join(root, 'index.html'), 'utf8').matchAll(/\?v=([\d.]+)/g)].map(m => m[1]))];
       assert.deepStrictEqual(vs, [ver], `APP_VERSION (${ver}) لازم يساوي ?v= بـ index.html (${vs})`);
     },
   },
   {
-    name: 'ملفات البرنامج (app.js + مجلد app/): كلها بتنحمّل بـ index.html وكلها بالكاش (sw.js) بنفس الترتيب، والإقلاع (app/boot.js) آخر وحدة',
+    name: 'ملفات البرنامج (core/ app/ cloud/ tools/): كلها بتنحمّل بـ index.html، وكلها بالكاش (sw.js) بنفس الترتيب، وكلها بتنرفع (build.sh)',
     fn: async () => {
       const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
-      const onDisk = ['app.js', ...fs.readdirSync(path.join(root, 'app')).filter(f => f.endsWith('.js')).map(f => 'app/' + f)];
-      const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-      const inHtml = [...html.matchAll(/'((?:app\/)?[\w]+\.js)\?v=/g)].map(m => m[1]).filter(f => f === 'app.js' || f.startsWith('app/'));
-      const inSw = [...sw.match(/const FILES = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]).filter(f => f === 'app.js' || f.startsWith('app/'));
-      assert.deepStrictEqual([...inHtml].sort(), [...onDisk].sort(), 'كل ملف بمجلد app/ لازم ينحط بـ index.html');
-      assert.deepStrictEqual(inSw, inHtml, 'sw.js لازم يكون فيه نفس الملفات (حتى يشتغل البرنامج بلا نت)');
-      assert.strictEqual(inHtml[0], 'app.js'); assert.strictEqual(inHtml[inHtml.length - 1], 'app/boot.js', 'ملف الإقلاع لازم يكون آخر واحد');
+      const DIRS = ['core', 'app', 'cloud', 'tools'];
+      const onDisk = DIRS.flatMap(d => fs.readdirSync(path.join(root, d)).filter(f => f.endsWith('.js')).map(f => d + '/' + f));
+      const read = f => fs.readFileSync(path.join(root, f), 'utf8'), html = read('index.html'), sw = read('sw.js'), build = read('build.sh');
+      const inHtml = [...html.matchAll(/["']((?:core|app|cloud|tools)\/[\w-]+\.js)\?v=/g)].map(m => m[1]);
+      const inSw = [...sw.match(/const FILES = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]).filter(f => DIRS.some(d => f.startsWith(d + '/')));
+      assert.deepStrictEqual([...inHtml].sort(), [...onDisk].sort(), 'كل ملف .js بهالمجلدات لازم ينحط بـ index.html (والعكس)');
+      assert.deepStrictEqual(inSw, inHtml, 'sw.js لازم يكون فيه نفس الملفات وبنفس الترتيب (حتى يشتغل البرنامج بلا نت)');
+      const stray = fs.readdirSync(root).filter(f => f.endsWith('.js') && !['config.js', 'sw.js'].includes(f));
+      assert.deepStrictEqual(stray, [], 'ملفات البرنامج مكانها بالمجلدات (core/ app/ cloud/ tools/) — بالجذر بس config.js و sw.js');
+      DIRS.forEach(d => assert.match(build, new RegExp(`cp -r [^\\n]*\\b${d}\\b`), `build.sh لازم ينسخ ${d}/ للنشر`));
+      // الترتيب: التخزين قبل الكل، النواة أول وحدة، الموجّه (V) قبل الشاشات، الإقلاع آخر الشاشات، وقلب المزامنة أول cloud/ والتشغيل آخرها
+      assert.ok(html.indexOf('core/store.js') < html.indexOf('Store.start('), 'core/store.js لازم ينحمّل قبل Store.start');
+      const list = inHtml.filter(f => f !== 'core/store.js'), at = f => list.indexOf(f);
+      assert.strictEqual(list[0], 'core/app.js', 'النواة لازم تكون أول ملف');
+      const apps = list.filter(f => f.startsWith('app/')), clouds = list.filter(f => f.startsWith('cloud/'));
+      assert.deepStrictEqual(apps.slice(0, 3), ['app/ui.js', 'app/access.js', 'app/router.js'], 'أدوات الواجهة والصلاحيات والموجّه (V) قبل كل الشاشات');
+      assert.strictEqual(apps[apps.length - 1], 'app/boot.js', 'ملف الإقلاع لازم يكون آخر ملف بـ app/');
+      assert.strictEqual(clouds[0], 'cloud/sync.js', 'قلب المزامنة أول ملف بـ cloud/');
+      assert.strictEqual(clouds[clouds.length - 1], 'cloud/start.js', 'تشغيل المزامنة آخر ملف بـ cloud/');
+      assert.ok(at('app/boot.js') < at('cloud/sync.js'), 'الشاشات قبل المزامنة');
     },
   },
 ];
