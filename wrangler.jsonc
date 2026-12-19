@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // إعدادات النشر على Cloudflare (alnoor-accounting.com)
+  // الاسم لازم يضل «alnoor-accounting»: هو الـ Worker يلي عليه الموقع — اسم تاني بيعمل Worker جديد بدل ما يحدّث الموقع
+  "name": "alnoor-accounting",
+  "compatibility_date": "2026-12-08",
+  "observability": { "enabled": true },
+  // قبل كل نشر: build.sh بيحط بس ملفات البرنامج بمجلد dist، وهو يلي بينرفع.
+  // هيك الفحوصات وملف قاعدة البيانات وإعدادات النشر وأي ملف سري على الجهاز ما بينرفعوا عالموقع
+  "build": { "command": "bash build.sh" },
+  "assets": { "directory": "./dist" }
+}
