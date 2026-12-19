@@ -36,15 +36,10 @@
 
 ## 🌐 النشر على alnoor-accounting.com (Cloudflare)
 
-الموقع شغّال على Cloudflare Worker اسمه `alnoor-accounting`، وإعداداته بـ `wrangler.jsonc`. كل نشر بيشغّل `build.sh` أول: بس ملفات البرنامج بتنحط بـ `dist/` وهي يلي بترتفع (الفحوصات و`supabase.sql` وملفات الإعدادات وأي ملف سري على الجهاز ما بيرتفعوا).
+الموقع شغّال على Cloudflare Worker اسمه `alnoor-accounting`، وCloudflare مربوط بهالريبو (Workers Builds): **كل دمج أو رفع على `main` بينشر الموقع لحاله خلال دقيقة**، حتى قبل ما تخلص «فحوصات» على GitHub. لهيك لازم تكون الفحوصات ناجحة قبل الدمج.
 
-- **لحاله بعد كل دمج بـ `main`:** إذا نجحت «فحوصات»، الـ workflow «نشر على alnoor-accounting.com» بينشر نفس النسخة.
-- **بإيدك:** تبويب Actions ← «نشر على alnoor-accounting.com» ← Run workflow (من `main` بس).
-- **من كمبيوتر:** `npx wrangler login` مرة وحدة، وبعدين `npm run deploy`.
-
-بيحتاج مرة وحدة مفتاحين بإعدادات الريبو (Settings ← Secrets and variables ← Actions ← New repository secret)، وبلاهن ما بينشر شي:
-1. `CLOUDFLARE_API_TOKEN`: من Cloudflare ← Account API tokens ← Create Token ← قالب «Edit Cloudflare Workers».
-2. `CLOUDFLARE_ACCOUNT_ID`: رقم الحساب (Account ID) من لوحة Cloudflare.
+- الإعدادات بـ `wrangler.jsonc`. كل نشر بيشغّل `build.sh` أول: بس ملفات البرنامج بتنحط بـ `dist/` وهي يلي بترتفع (الفحوصات و`supabase.sql` وملفات الإعدادات وأي ملف سري على الجهاز ما بيرتفعوا).
+- النشر من كمبيوتر (إذا احتجته): `npx wrangler login` مرة وحدة، وبعدين `npm run deploy`.
 
 قبل أي نشر غيّر رقم النسخة (`APP_VERSION` بـ `app.js`، و`?v=` بـ `index.html`، و`CACHE` بـ `sw.js`) لحتى توصل لكل الأجهزة.
 
