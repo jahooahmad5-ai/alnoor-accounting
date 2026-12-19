@@ -298,6 +298,7 @@ function dashChart(view, D) {
   const RK = 'daftar_dash_range';
   let range = ['7', '30', '12'].includes(localStorage.getItem(RK)) ? localStorage.getItem(RK) : '30';
   const paint = () => {
+    if (!box.isConnected) return; // طلعنا من الرئيسية قبل ما يجي دور الرسم (تغيّر الحجم ← الإطار الجاي)
     const pts = chartPoints(D, range), C = esc(cur());
     const tot = pts.reduce((a, p) => ({ s: a.s + p.s, g: a.g + p.g, n: a.n + p.n }), { s: 0, g: 0, n: 0 });
     const mg = tot.s > 0 ? Math.round((tot.g / tot.s) * 100) : 0;
