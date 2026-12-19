@@ -209,16 +209,19 @@ V.rejects = (id, q, view) => {
   const list = window.Cloud ? Cloud.rejects() : [];
   const card = (x, i) => {
     const cur = db[x.kind].find(d => d.id === x.id), d = x.data || cur;
-    const what = !x.data ? `<p class="bad">حاول المندوب <b>حذف</b> ${x.kind === 'invoices' ? 'هذه الفاتورة' : 'هذا السند'}.</p>`
+    const dev = String(x.rep || '').startsWith('⇄'); // من جهاز تاني للمدير (موبايل/كمبيوتر) — مش من مندوب
+    const doc = x.kind === 'invoices' ? 'هذه الفاتورة' : 'هذا السند';
+    const what = !x.data ? (dev ? `<p class="bad"><b>حذفتَ</b> ${doc} من جهازك الآخر وهو بلا إنترنت، لكنه كان قد تعدّل من جهاز آخر — إذا اعتمدت الحذف يُحذف.</p>` : `<p class="bad">حاول المندوب <b>حذف</b> ${doc}.</p>`)
       : !cur ? '<p class="bad">كنت قد حذفتها — إذا اعتمدت تعديله تعود.</p>'
       : rejDiff(x.kind, cur, x.data);
-    return `<div class="card rej-row"><b>${esc(rejDocName(x.kind, d))}</b> <small class="muted">· مندوب: ${esc(x.rep || '؟')}${x.at && !isNaN(new Date(x.at)) ? ' · ' + esc(new Date(x.at).toLocaleString('sv-SE').slice(0, 16)) : ''}</small>
+    return `<div class="card rej-row"><b>${esc(rejDocName(x.kind, d))}</b> <small class="muted">· ${dev ? esc(String(x.rep).replace(/^⇄\s*/, '')) : 'مندوب: ' + esc(x.rep || '؟')}${x.at && !isNaN(new Date(x.at)) ? ' · ' + esc(new Date(x.at).toLocaleString('sv-SE').slice(0, 16)) : ''}</small>
       ${what}
-      <div class="acts"><button class="btn pri" data-act="ok" data-id="${i}">✓ اعتماد تعديله</button><button class="btn" data-act="no" data-id="${i}">✕ تجاهل (الإبقاء على نسختي)</button></div></div>`;
+      <div class="acts"><button class="btn pri" data-act="ok" data-id="${i}">✓ ${dev ? 'اعتماد هذا التعديل' : 'اعتماد تعديله'}</button><button class="btn" data-act="no" data-id="${i}">✕ تجاهل (الإبقاء على نسختي)</button></div></div>`;
   };
   view.innerHTML = head('⚠️ تعديلات المندوب غير المقبولة', '<a class="btn" href="#/">رجوع</a>') +
     (list.length ? `<p class="muted">عدّل المندوب هذه المستندات دون اتصال، لكنك كنت قد عدّلتها قبله (أو أن التعديل غير مسموح له)، فرفض السيرفر تعديله وبقيت نسختك. اطّلع على الفرق وقرّر.</p>${list.map(card).join('')}`
-      : '<div class="card"><p class="muted">✅ لا يوجد شيء بانتظارك.</p></div>');
+      : '<div class="card"><p class="muted">✅ لا يوجد شيء بانتظارك.</p></div>') +
+    (list.some(x => String(x.rep || '').startsWith('⇄')) ? '<p class="muted">«جهازك الآخر»: تعديل عملته على جهاز وهو بلا إنترنت، بينما كان المستند قد تعدّل أو انحذف من جهاز آخر — بقيت النسخة الأحدث، واعتماد التعديل يعيد نسختك.</p>' : '');
   onAct(view, {
     ok: async (i, b) => {
       const x = list[+i]; if (!x) return; b.disabled = true;

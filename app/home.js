@@ -517,10 +517,12 @@ V.accounts = (id, q, view) => {
     edit: id => accountForm(acc(id)),
     del: id => {
       const a = acc(id);
-      if (children(id).length) return toast('احذف الحسابات الفرعية أولاً', 1);
+      if (children(id).some(c => !c.archived)) return toast('احذف الحسابات الفرعية أولاً', 1);
+      if (isWalkin(id)) return toast(`«${WALKIN_NAME}» لا يُحذف`, 1);
       if (hasMoves(id)) return toast('لا يمكن حذف حساب عليه حركات', 1);
       if (!confirm(`حذف الحساب "${a.name}"؟`)) return;
-      db.accounts = db.accounts.filter(x => x.id !== id); save(); route();
+      // أرشفة بدل المسح (متل الزباين): مستندات جهاز تاني عليه ما بتضيع
+      a.archived = Date.now(); save(); route();
     },
   });
 };

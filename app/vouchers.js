@@ -54,7 +54,7 @@ V.voucher = (id, q, view) => {
       <button type="button" class="${!isR ? 'on' : ''}" data-act="type" data-id="payment">📤 سند دفع</button>
     </div>`}
     <div class="vp-card">
-      <div class="vp-top"><span class="vp-no">${orig ? `رقم <b>${esc(no)}</b>` : `<b>${custMode ? 'دفعة جديدة' : 'سند جديد'}</b>`}</span><input name="date" type="date" value="${esc(v.date)}" aria-label="التاريخ"></div>
+      <div class="vp-top"><span class="vp-no">${orig ? `رقم <b>${esc(no)}</b>${orig.prevNo ? ` <small>(كان ${esc(orig.prevNo)})</small>` : ''}` : `<b>${custMode ? 'دفعة جديدة' : 'سند جديد'}</b>`}</span><input name="date" type="date" value="${esc(v.date)}" aria-label="التاريخ" required></div>
       <small class="vp-lbl">${custMode ? 'الزبون' : isR ? 'استلمنا من' : 'دفعنا إلى'}</small>
       <div class="vp-acc">
         <button type="button" class="vp-name" data-act="pick">${a ? `<i>${esc((a.name || '؟').trim().charAt(0))}</i><span>${esc(a.name)}</span>` : `<i>👤</i><span class="muted">${custMode ? 'اختر الزبون…' : 'اختر الحساب…'}</span>`}</button>
@@ -109,6 +109,8 @@ V.voucher = (id, q, view) => {
     const amount = r2(num(v.amount)), R = num(v.rate);
     if (!accId) { toast('اختر الحساب', 1); return pick(); }
     if (amount <= 0) return toast('أدخل مبلغاً صحيحاً', 1);
+    // بلا تاريخ: السند كان ينحفظ هون، وما يبيّن بكشف الحساب، والأجهزة التانية ترفضه (رصيدين مختلفين)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v.date || ''))) { const d = $('[name=date]', view); if (d) d.focus(); return toast('أدخل تاريخ السند', 1); }
     if (v.cur === 'fx' && R <= 0) return toast('أدخل سعر الصرف', 1);
     if (!v.cashAcc) return toast('لا يوجد صندوق', 1);
     const o = { date: v.date, amount, acc: accId, cashAcc: v.cashAcc, note: v.note || '', cur: v.cur, rate: v.cur === 'fx' ? R : '' };

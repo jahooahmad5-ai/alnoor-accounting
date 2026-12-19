@@ -113,7 +113,7 @@ module.exports = [
     },
   },
   {
-    name: 'موبايل المدير: فواتير وسندات المندوب على زبون ما وصله بتصير على «زبون عام» (والمبالغ متل ما هي)',
+    name: 'موبايل المدير: فواتير وسندات المندوب على زبون ما وصله بتنعمللها «حساب غير معروف» بنفس الرقم (مش «زبون عام») — والدين ظاهر لحاله',
     fn: async base => {
       const p = await page(base, { cloud: OWNER });
       await setup(p);
@@ -124,15 +124,17 @@ module.exports = [
         save();
       });
       await p.go('#/invoices'); await p.waitForTimeout(300);
-      const r = await p.evaluate(() => [db.invoices.find(i => i.id === 'x1').party, db.vouchers.find(v => v.id === 'y1').acc, db.invoices.find(i => i.id === 'a').party, isWalkin(db.invoices.find(i => i.id === 'x1').party)]);
-      assert.deepStrictEqual(r.slice(2), ['cust1', true]);
-      assert.strictEqual(r[0], r[1]);
-      assert.match(await p.textContent('#toast'), /2 فاتورة\/سند من المندوب/);
+      const r = await p.evaluate(() => ({ party: db.invoices.find(i => i.id === 'x1').party, acc: db.vouchers.find(v => v.id === 'y1').acc, a: db.invoices.find(i => i.id === 'a').party,
+        ghost: (g => g && { name: g.name, parent: g.parent, restored: !!g.restored })(acc('ghost')), bal: partyBal(acc('ghost')), inDebts: debtors().some(d => d.a.id === 'ghost'), walkin: partyBal(ensureWalkin()) }));
+      assert.deepStrictEqual(r, { party: 'ghost', acc: 'ghost', a: 'cust1', ghost: { name: 'حساب غير معروف — من المندوب محمد', parent: 'customers', restored: true }, bal: 1500, inDebts: true, walkin: 0 });
+      assert.match(await p.textContent('#toast'), /حساب غير معروف/);
+      await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(200);
+      assert.ok(p.cloud.pushed.some(x => x.kind === 'accounts' && x.id === 'ghost' && x.data.restored), 'الحساب الجديد بيرتفع للسحابة (وبيوصل للأجهزة التانية)');
       assert.deepStrictEqual(p.errors, []);
     },
   },
   {
-    name: 'موبايل المندوب: الزباين اللي ضافهن هو (مش بالسحابة) بينشالوا بعد التنزيل، وفواتيره عليهن بتصير «زبون عام»',
+    name: 'موبايل المندوب: الزباين اللي ضافهن هو (مش بالسحابة) بينشالوا بعد التنزيل، وفواتيره عليهن ما بتنتقل على «زبون عام»',
     fn: async base => {
       const p = await page(base, { cloud: { ...REP, fullPull1: 1 }, ls: { daftar_rep_name: 'محمد' } });
       const acc = (id, parent, name, x = {}) => ({ kind: 'accounts', id, deleted: false, updated_at: '2026-01-01T00:00:00Z', data: { id, code: id, name, type: 'asset', parent, group: false, ...x } });
@@ -146,8 +148,8 @@ module.exports = [
       });
       await p.evaluate(() => Cloud.sync(true)); await p.waitForTimeout(500);
       const r = await p.evaluate(() => [db.accounts.some(a => a.id === 'newc'), db.accounts.some(a => a.id === 'cust1'), db.invoices.find(i => i.id === 'z1').party]);
-      assert.deepStrictEqual(r, [false, true, 'walkin']);
-      assert.ok(p.cloud.pushed.some(x => x.kind === 'invoices' && x.id === 'z1' && x.data.party === 'walkin'), 'الفاتورة المصلّحة لازم ترتفع');
+      assert.deepStrictEqual(r, [false, true, 'newc'], 'الفاتورة بتضل على رقم الزبون — المدير بيعمل «حساب غير معروف» بنفس الرقم');
+      assert.ok(!p.cloud.pushed.some(x => x.kind === 'invoices' && x.id === 'z1' && x.data.party === 'walkin'), 'ما في نقل على «زبون عام»');
       assert.deepStrictEqual(p.errors, []);
     },
   },

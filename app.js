@@ -6,7 +6,7 @@
    - المخزون بطريقة الجرد المستمر وكلفة المتوسط المرجّح
    ===================================================================== */
 const APP_NAME = 'النور للمحاسبة';
-const APP_VERSION = '7.62';
+const APP_VERSION = '7.63';
 
 /* ------------------------- أدوات عامة ------------------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -154,11 +154,13 @@ function save() {
 const nextNo = k => (db.seq[k] = (db.seq[k] || 0) + 1);
 // رقم مستند جديد: المحجوز من السيرفر (ما بيتكرر بين الأجهزة)، وإذا ما في (بلا نت) رقم محلي معلّم (nl) بيتصلّح إذا تكرر
 const linkedCloud = () => !!(window.Cloud && Cloud.info().linked);
+// الجهاز تابع لشركة على السحابة (حتى لو الجلسة منتهية هلق): الرقم المحلي ممكن يتكرر مع جهاز تاني، فمنعلّمه
+const cloudCompany = () => { if (!window.Cloud) return false; const i = Cloud.info(); return !!(i.linked || (i.configured && i.company)); };
 function newNo(k) {
   const n = window.Cloud && Cloud.take ? Cloud.take(k) : 0;
   if (n) { db.seq[k] = Math.max(num(db.seq[k]), n); return { no: n }; }
   const o = { no: nextNo(k) };
-  if (linkedCloud()) { o.nl = 1; setTimeout(() => Cloud.reserve(k), 300); }
+  if (cloudCompany()) { o.nl = 1; if (linkedCloud()) setTimeout(() => Cloud.reserve(k), 300); }
   return o;
 }
 const reserveNo = k => { if (window.Cloud && Cloud.reserve) Cloud.reserve(k); };
@@ -181,7 +183,8 @@ const children = id => (accIx().kids.get(id ?? null) || []).slice();
 const isGroup = a => !!a && (a.group || accIx().kids.has(a.id));
 const isUnder = (id, root) => { let a = acc(id); while (a) { if (a.id === root) return true; a = acc(a.parent); } return false; };
 const descendants = id => { const out = [id]; children(id).forEach(c => out.push(...descendants(c.id))); return out; };
-const postable = () => db.accounts.filter(a => !isGroup(a)).sort(byCode);
+// الحساب «المحذوف» ما بينمسح من البيانات: بينأرشف (archived) وبيختفي من القوائم — هيك إذا جهاز تاني كان مسجّل عليه شي وهو بلا نت ما بيضيع
+const postable = () => db.accounts.filter(a => !isGroup(a) && !a.archived).sort(byCode);
 const cashAccounts = () => postable().filter(a => isUnder(a.id, 'cashGroup'));
 const customers = () => postable().filter(a => isUnder(a.id, 'customers'));
 const suppliers = () => postable().filter(a => isUnder(a.id, 'suppliers'));
@@ -218,12 +221,15 @@ function ensureWalkin() {
   let a = customers().find(x => x.walkin || x.id === 'walkin')
     || customers().find(x => String(x.name || '').replace(/\s+/g, ' ').trim() === WALKIN_NAME);
   if (a) { if (!a.walkin) { a.walkin = true; save(); } return a; }
+  // «زبون عام» مأرشف (من نسخة كانت بتسمح تحذفه): منرجّعه — ما منعمل واحد تاني بنفس الرقم
+  a = db.accounts.find(x => x.archived && (x.walkin || x.id === 'walkin'));
+  if (a) { delete a.archived; save(); return a; }
   const p = acc('customers'); if (!p) return null;
   a = { id: 'walkin', code: nextCode(p), name: WALKIN_NAME, type: p.type, parent: 'customers', group: false, walkin: true, phone: '', address: '', notes: 'زبون البيع المباشر — نقدي دائماً', aliases: [] };
   db.accounts.push(a); save();
   return a;
 }
-function treeOrder() { const out = []; const walk = (p, d) => children(p).forEach(a => { out.push({ a, d }); walk(a.id, d + 1); }); walk(null, 0); return out; }
+function treeOrder() { const out = []; const walk = (p, d) => children(p).forEach(a => { if (a.archived) return; out.push({ a, d }); walk(a.id, d + 1); }); walk(null, 0); return out; }
 function nextCode(p) {
   const kids = children(p.id);
   const w = kids.length ? Math.max(1, kids[0].code.length - p.code.length) : (['customers', 'suppliers'].includes(p.id) || p.code.length >= 3 ? 3 : 1);
@@ -334,7 +340,8 @@ function engine() {
     if (inv.type === 'sale') { add(party, net, 0); add('sales', 0, net); add('cogs', cost, 0); add('inventory', 0, cost); }
     else if (inv.type === 'saleReturn') { add('sales', net, 0); add(party, 0, net); add('inventory', cost, 0); add('cogs', 0, cost); }
     else if (inv.type === 'purchase') { add('inventory', net, 0); add(party, 0, net); }
-    else if (inv.type === 'purchaseReturn') { add(party, net, 0); add('inventory', 0, cost); add('cogs', 0, net - cost); }
+    // مرتجع الشراء: الفرق من المبلغين بعد التقريب (كان كل واحد يتقرّب لحاله والقيد يختل بقرش)
+    else if (inv.type === 'purchaseReturn') { const n2 = r2(net), c2 = r2(cost); add(party, n2, 0); add('inventory', 0, c2); add('cogs', 0, n2 - c2); }
     E.push({ id: 'inv-' + inv.id, no: inv.no, date: inv.date, desc: label + (inv.party ? ' — ' + accName(inv.party) : '') + fxNote(inv), src: 'invoice', ref: inv.id, lines: L });
   }
 

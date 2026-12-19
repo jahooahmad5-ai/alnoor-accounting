@@ -65,9 +65,11 @@ V.parties = (id, q, view) => {
     edit: id => partyForm(acc(id), k),
     wa: id => { const a = acc(id); waSend(a, waBalanceText(a)); },
     del: id => {
+      if (isWalkin(id)) return toast(`«${WALKIN_NAME}» لا يُحذف`, 1);
       if (hasMoves(id)) return toast('لا يمكن الحذف: يوجد حركات على هذا الحساب', 1);
       if (!confirm('تأكيد الحذف؟')) return;
-      db.accounts = db.accounts.filter(x => x.id !== id); save(); route();
+      // ما منمسحه نهائياً: منأرشفه (بيختفي من القوائم). إذا موبايل تاني باعه وهو بلا نت، بيرجع يبيّن مع دينه بدل ما يضيع
+      const a = acc(id); if (a) a.archived = Date.now(); save(); route();
     },
   });
 };

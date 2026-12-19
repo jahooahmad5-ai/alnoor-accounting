@@ -4,6 +4,8 @@
   "description": "النور للمحاسبة — برنامج محاسبة بسيط بالعربي",
   "scripts": {
     "test": "node tests/run.js",
-    "test:db": "bash tests/sql/run.sh"
+    "test:db": "bash tests/sql/run.sh",
+    "deploy": "npx --yes wrangler@4 deploy",
+    "preview": "npx --yes wrangler@4 dev"
   }
 }

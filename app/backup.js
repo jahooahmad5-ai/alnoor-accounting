@@ -95,7 +95,7 @@ async function autoBackupCard(el) {
     try {
       if (it.k !== 'bak:pre') await Store.put('bak:pre', JSON.stringify({ at: Date.now(), db }));
       const d = JSON.parse(it.raw).db, sd = seed();
-      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+      db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save(); if (window.Cloud && Cloud.trustLocal) Cloud.trustLocal();
       toast('✓ رجعت البيانات ل' + label); go('#/');
     } catch (err) { toast('تعذّر الاسترجاع: ' + (err && err.message || err), 1); b.disabled = false; }
   };
@@ -143,7 +143,7 @@ async function cloudBackupCard(el) {
     if (!Array.isArray(d.accounts) || !Array.isArray(d.invoices)) return toast('النسخة تالفة', 1);
     if (!confirm(`سيعود كل شيء كما كان يوم ${day}:\n${(d.invoices || []).length} فاتورة، ${(d.vouchers || []).length} سند، ${(d.items || []).length} مادة.\n\nسيُحذف كل ما أُنشئ بعدها — من السحابة وأجهزة المندوبين أيضاً.\n(تُحفظ الحالة الحالية أولاً، ويمكنك العودة إليها من «قبل آخر استرجاع»)\n\nمتابعة؟`)) return;
     await snapshotPre();
-    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save();
+    const sd = seed(); db = { ...sd, ...d, settings: { ...sd.settings, ...d.settings } }; save(); if (window.Cloud && Cloud.trustLocal) Cloud.trustLocal();
     toast('✓ رجعت البيانات ليوم ' + day); go('#/');
   };
 }
