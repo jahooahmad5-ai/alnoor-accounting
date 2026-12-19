@@ -75,36 +75,6 @@ V.parties = (id, q, view) => {
 };
 
 /* ------------------------- الديون (ديون الزباين علينا) ------------------------- */
-// كل الأرقام جاية من نفس القيود: الفاتورة الآجلة بتزيد الدين، وسند القبض والمرتجع بينقّصوه.
-// عمر الدين: الدفعات بتسدّ أقدم دين أول (FIFO)، فيلي بيضل هو الأحدث، وأقدم قطعة باقية منه هي «عمر الدين».
-const DAY_MS = 864e5;
-const daysSince = d => (d ? Math.max(0, Math.round((new Date(today()) - new Date(d)) / DAY_MS)) : null);
-const AGE_BUCKETS = [[0, 30, '٠–٣٠ يوم'], [31, 60, '٣١–٦٠ يوم'], [61, 90, '٦١–٩٠ يوم'], [91, Infinity, 'أكثر من ٩٠']];
-function debtInfo(a, E) {
-  const dr = [];
-  let paid = 0, lastPay = '';
-  for (const e of (E || engine()).entries) for (const l of e.lines) {
-    if (l.acc !== a.id) continue;
-    if (l.dr) dr.push({ date: e.date, amt: l.dr });
-    if (l.cr) { paid += l.cr; if (e.src === 'voucher' && e.date > lastPay) lastPay = e.date; }
-  }
-  const bal = r2(dr.reduce((s, x) => s + x.amt, 0) - paid);
-  const ages = [0, 0, 0, 0];
-  let oldest = '';
-  if (bal > 0) {
-    let left = paid;
-    for (const x of dr) {
-      const used = Math.min(left, x.amt), rest = r2(x.amt - used); left -= used;
-      if (rest <= 0) continue;
-      if (!oldest) oldest = x.date;
-      const d = daysSince(x.date); ages[AGE_BUCKETS.findIndex(([lo, hi]) => d >= lo && d <= hi)] += rest;
-    }
-  }
-  return { a, bal, oldest, age: daysSince(oldest), lastPay, ages: ages.map(r2), limit: num(a.limit), promise: a.promise || '' };
-}
-const debtors = () => { const E = engine(); return customers().map(a => debtInfo(a, E)).filter(d => d.bal > 0); };
-const promiseDue = d => !!d.promise && d.promise <= today();
-const overLimit = d => d.limit > 0 && d.bal > d.limit;
 function waDebtText(d) {
   let s = `${waHead()}\nمرحباً ${d.a.name} 👋\nتذكير لطيف برصيد حسابكم بتاريخ ${today()}:\n${balWords(d.a, d.bal)}\n`;
   if (d.oldest) s += `أقدم مبلغ مستحق من تاريخ ${d.oldest}\n`;

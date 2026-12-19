@@ -1,6 +1,6 @@
 'use strict';
-// دفتر — واتساب: نص الفاتورة والسند، رقم الزبون، والإرسال
-// (جزء من app.js — الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض)
+// دفتر — واتساب: نص الفاتورة والسند وكشف الحساب، رقم الزبون، الإرسال (نص/صورة/PDF)، وصندوق رسائل المندوب (📤)
+// (الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض — الترتيب مشروح بالـ README)
 
 /* ------------------------- واتساب ------------------------- */
 /* يحوّل رقم سوري محلي (09xxxxxxxx) إلى صيغة دولية 9639xxxxxxxx */
@@ -11,7 +11,6 @@ const waPhone = raw => {
   else if (d.length === 9 && d.startsWith('9')) d = '963' + d;
   return d.length >= 9 ? d : '';
 };
-const partyBal = a => natural(a, isGroup(a) ? rollAll()[a.id] : sums()[a.id]);
 const balWords = (a, b) => {
   if (!r2(b)) return '*الحساب مسدّد بالكامل* ✅';
   const isCust = a.type === 'asset';
@@ -188,3 +187,130 @@ function waInvoiceText(inv) {
   }
   return s + 'شكراً لتعاملكم معنا 🌹';
 }
+
+/* ---- صندوق الواتساب: فواتير وقبوضات المندوب بتنبعت للزبون من موبايل المدير (من رقم المحل، ومعها رصيد الزبون) ----
+   المندوب بيعلّم المستند (waReq) ← بيوصل للمدير بالمزامنة ← المدير بيكبس «ابعت» فبتنفتح محادثة الزبون جاهزة (waSent) */
+const waWant = d => !!(d && d.waReq && !d.waSent);
+const waPartyOf = (kind, d) => acc(kind === 'invoices' ? d.party : d.acc);
+const waTextFor = (kind, d) => (kind === 'invoices' ? waInvoiceText(d) : waVoucherText(d));
+const outboxDocs = () => [...db.invoices.filter(waWant).map(d => ({ kind: 'invoices', d })), ...db.vouchers.filter(waWant).map(d => ({ kind: 'vouchers', d }))]
+  .sort((a, b) => num(a.d.waReq) - num(b.d.waReq));
+const waBadge = d => (d && d.waSent && !d.waSkip ? ' <small title="أُرسلت إلى الزبون من جهاز المدير">✅</small>' : waWant(d) ? ' <small title="بانتظار أن يرسلها المدير إلى الزبون">📤</small>' : '');
+// الفاتورة أو السند على واتساب: صورة عالية الجودة (نفس الإيصال) — أو نص إذا اخترت هيك بالإعدادات
+const waCaption = (kind, d) => {
+  const t = kind === 'invoices' ? (INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع';
+  const amt = kind === 'invoices' ? invTotals(d).net : num(d.amount);
+  return `${waHead()}\n${t} رقم ${d.no}${repTag(d)} — ${fmt(amt)} ${docSym(d)}\nشكراً لتعاملكم معنا 🌹`;
+};
+async function waSendDoc(kind, d, onSent) {
+  const a = waPartyOf(kind, d);
+  // الأساسي: نص (بيروح دغري على رقم الزبون) — والصورة والـ PDF إذا اخترتهن بالإعدادات
+  const mode = db.settings.waMode === 'pdf' ? 'pdf' : db.settings.waMode === 'img' ? 'img' : 'text';
+  if (mode === 'text' || !window.Receipt || !Receipt.picture) return waSend(a, waTextFor(kind, d), onSent);
+  /* 🖼 صورة مباشرة: الواتساب ما بيسمح لأي برنامج يبعت صورة لرقم معيّن (بس نص) —
+     فمنسخ الصورة ومنفتح محادثة الزبون دغري، وهو بيلصقها بكبسة وبيبعت. إذا الموبايل ما بيقدر ينسخ صور ← قائمة المشاركة */
+  const share = () => waShareDoc(kind, d, onSent, mode);
+  if (mode === 'img' && a && !isWalkin(a.id) && waCanCopyPic()) {
+    return waSend(a, '', onSent, {
+      copy: () => { toast('🖼 جارٍ تجهيز الصورة…'); return navigator.clipboard.write([new ClipboardItem({ 'image/png': Receipt.picture(d).then(b => b || Promise.reject(new Error('no image'))) })]); },
+      share,
+    });
+  }
+  return share();
+}
+const waCanCopyPic = () => !!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write && (!ClipboardItem.supports || ClipboardItem.supports('image/png')));
+// بعد ما تنسخت الصورة: أول ٣ مرات منشرح كيف تلصقها بالمحادثة، وبعدها بتنفتح المحادثة دغري
+const WA_HELP_KEY = 'daftar_paste_help';
+function waPasteHelp(a, open, share) {
+  let n = 0; try { n = +localStorage.getItem(WA_HELP_KEY) || 0; } catch (e) { /* */ }
+  if (n >= 3) { toast('🖼 نُسخت الصورة — في المحادثة اضغط «مشاركة» بجانب [صورة] ثم أرسل'); return open(); }
+  try { localStorage.setItem(WA_HELP_KEY, String(n + 1)); } catch (e) { /* */ }
+  const f = modal('🖼 الصورة جاهزة', `<p style="margin-top:0">✓ نُسخت الصورة. ستُفتح الآن محادثة <b>${esc((a && a.name) || 'الزبون')}</b> على واتساب، وفيها:</p>
+    <ol style="line-height:1.9;padding-inline-start:22px;margin:6px 0 12px">
+      <li>يظهر في الأسفل شريط <b>«[صورة] مشاركة»</b> ← اضغط <b>«مشاركة»</b><br><small class="muted">إذا لم يظهر: اضغط ضغطة مطوّلة على خانة الكتابة ← «لصق»</small></li>
+      <li>أرسل ✅</li>
+    </ol>
+    <div class="rc-ways">
+      <button type="button" class="btn wa" id="waOpen">💬 افتح المحادثة</button>
+      <button type="button" class="btn" id="waShr">📤 لم ينجح اللصق؟ أرسلها من قائمة المشاركة</button>
+    </div>
+    <p class="muted" style="font-size:12px;margin-bottom:0">يظهر هذا الشرح في أول ٣ مرات فقط.</p>`);
+  $('#waOpen', f).onclick = () => { $('#dlg').close(); open(); };
+  $('#waShr', f).onclick = () => { $('#dlg').close(); share(); };
+}
+// مشاركة الصورة/الـ PDF من قائمة المشاركة (بتختار المحادثة)
+async function waShareDoc(kind, d, onSent, mode) {
+  const a = waPartyOf(kind, d);
+  let blob = null;
+  try { toast(mode === 'pdf' ? '📄 جارٍ تجهيز ملف PDF…' : '🖼 جارٍ تجهيز الصورة…'); blob = mode === 'pdf' ? await (Receipt.pdfA4 || Receipt.pdf)(d) : await Receipt.picture(d); } catch (e) { /* */ }
+  if (!blob) return waSend(a, waTextFor(kind, d), onSent);
+  // الـ PDF: صفحة A4 واسمه متل «فاتورة مبيع [23658] اسم الزبون.pdf» (هيك بيطلع بالواتساب) وبلا نص معه
+  // الصورة: اسمها بالإنجليزي (بعض الأجهزة بتغيّر الأسماء العربية لـ «download»)
+  const pdf = mode === 'pdf', type = pdf ? 'application/pdf' : 'image/png';
+  const name = pdf && Receipt.pdfName ? Receipt.pdfName(d) : `${kind === 'invoices' ? 'invoice' : d.type === 'receipt' ? 'receipt' : 'payment'}-${d.no}.${pdf ? 'pdf' : 'png'}`, file = new File([blob], name, { type });
+  if (Files.canShare([file])) {
+    if (a) toast(`📤 اختر محادثة «${a.name}» من واتساب`);
+    const r = await Files.share([file], pdf ? {} : { text: waCaption(kind, d) });
+    if (r === 'shared') { if (onSent) onSent(); }
+    else if (r !== 'cancel') { toast('تعذّرت مشاركة الصورة — ستُرسل نصاً', 1); waSend(a, waTextFor(kind, d), onSent); }
+    return;
+  }
+  // جهاز ما بيدعم مشاركة الصور (متل الكمبيوتر): منزّل الصورة ومنفتح محادثة الزبون لترفقها
+  Files.download(file);
+  toast(mode === 'pdf' ? '📄 نزل الـ PDF — ارفقه بمحادثة الزبون' : '🖼 نزلت الصورة — ارفقها بمحادثة الزبون', 1);
+  waSend(a, waCaption(kind, d), onSent);
+}
+// موبايل المندوب: من وين تنبعت الرسالة؟
+function repWaAsk(kind, d) {
+  const a = waPartyOf(kind, d);
+  if (!a || isWalkin(a.id)) return toast('لا يوجد زبون على هذا المستند — اختر زبوناً أولاً', 1);
+  const status = d.waSent && !d.waSkip ? '<p class="ok">✅ أرسلها المدير إلى الزبون مسبقاً.</p>' : d.waReq ? '<p class="muted">📤 أُرسلت إلى المدير مسبقاً — بانتظار أن يرسلها.</p>' : '';
+  const f = modal('📤 إرسال لـ ' + a.name + ' على واتساب', `${status}
+    <div class="rc-ways">
+      <button type="button" class="btn wa" id="waMgr">📤 من جهاز المدير <small>(من رقم المحل، ومعها رصيد الزبون)</small></button>
+      <button type="button" class="btn" id="waMine">📱 من جهازي الآن</button>
+    </div>`);
+  $('#waMgr', f).onclick = () => {
+    $('#dlg').close();
+    if (!d.waReq || d.waSent) { d.waReq = Date.now(); delete d.waSent; delete d.waSkip; save(); }
+    toast('✓ وصلت إلى المدير — سيرسلها إلى الزبون من جهازه'); route();
+  };
+  $('#waMine', f).onclick = () => { $('#dlg').close(); waSendDoc(kind, d); };
+}
+// موبايل المدير: إشعار صغير فوق إذا في رسائل من المندوب بانتظار الإرسال (بينسكّر بـ×، وبيرجع إذا إجت رسائل جديدة)
+function waOutboxBar() {
+  let bar = document.getElementById('waOutBar');
+  const n = isSeller() || window.__tabInactive ? 0 : outboxDocs().length;
+  const hid = +(sessionStorage.getItem('waOutHide') || 0);
+  if (n < hid) sessionStorage.setItem('waOutHide', n);
+  if (!n || n <= hid || /^#\/outbox/.test(location.hash)) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'waOutBar'; bar.className = 'notif'; bar.setAttribute('role', 'status');
+    document.body.appendChild(bar);
+    bar.onclick = e => {
+      if (e.target.closest('.notif-x')) { sessionStorage.setItem('waOutHide', bar.dataset.n); bar.classList.add('out'); setTimeout(() => { bar.remove(); rejectsBar(); }, 200); return; }
+      bar.remove(); go('#/outbox');
+    };
+  }
+  bar.dataset.n = n;
+  bar.style.top = document.getElementById('posReqBar') ? '120px' : '10px';
+  bar.innerHTML = `<span class="notif-ic">📤</span><span class="notif-tx"><b>${n} رسالة من المندوب</b><small>بانتظار إرسالها إلى الزبائن — اضغط للفتح</small></span><button type="button" class="notif-x" aria-label="إغلاق">×</button>`;
+}
+V.outbox = (id, q, view) => {
+  const list = outboxDocs();
+  const row = ({ kind, d }, i) => {
+    const a = waPartyOf(kind, d), amt = kind === 'invoices' ? invTotals(d).net : num(d.amount);
+    return `<div class="card ob-row"><div><b>${kind === 'invoices' ? esc(INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع'} رقم ${esc(d.no)}</b> — ${esc(a ? a.name : '؟')}<br>
+      <small class="muted">${esc(d.date)} · ${fmt(amt)} ${esc(docSym(d))}${d.rep ? ' · مندوب: ' + esc(d.rep) : ''}${a && a.phone ? '' : ' · <span class="bad">لا يوجد رقم للزبون</span>'}</small></div>
+      <div class="acts"><button class="btn wa${i ? '' : ' pri'}" data-act="send" data-id="${i}">📤 إرسال</button><button class="btn" data-act="skip" data-id="${i}" title="تخطّي دون إرسال">✕</button></div></div>`;
+  };
+  view.innerHTML = head('📤 رسائل إلى الزبائن', '<a class="btn" href="#/">رجوع</a>') +
+    (list.length ? `<p class="muted">فواتير ومقبوضات أنشأها المندوب وطلب إرسالها إلى الزبون من جهازك. اضغط «إرسال» ← تُفتح محادثة الزبون ${db.settings.waMode === 'img' ? 'والصورة منسوخة ← الصقها' : 'والرسالة جاهزة'} ← اضغط إرسال في واتساب ثم عد إلى هنا.</p>${list.map(row).join('')}`
+      : '<div class="card"><p class="muted">✅ لا توجد رسائل بانتظار الإرسال.</p></div>');
+  onAct(view, {
+    send: i => { const it = list[+i]; if (!it) return; const a = waPartyOf(it.kind, it.d); if (!a) return toast('الزبون غير موجود', 1);
+      waSendDoc(it.kind, it.d, () => { it.d.waSent = Date.now(); save(); setTimeout(route, 400); }); },
+    skip: i => { const it = list[+i]; if (!it || !confirm('ألا تريد إرسال هذه الرسالة؟ (ستُزال من الصندوق)')) return; it.d.waSent = Date.now(); it.d.waSkip = 1; save(); route(); },
+  });
+  waOutboxBar();
+};

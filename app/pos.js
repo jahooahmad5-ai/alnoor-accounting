@@ -1,6 +1,7 @@
 'use strict';
-// دفتر — موبايل المندوب: التجهيز، شاشة القفل، صندوق الواتساب، التعديلات المرفوضة، والتثبيت كتطبيق
-// (جزء من app.js — الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض)
+// دفتر — نقطة البيع: موبايل المندوب (التجهيز، شاشة القفل، صندوق الواتساب، التعديلات المرفوضة، المبيعات العالقة)
+// وعند المدير: باركود المندوب، أجهزة نقطة البيع، ومحصّلو الديون
+// (الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض — الترتيب مشروح بالـ README)
 
 /* ------------------------- صفحة تجهيز موبايل المندوب (من الباركود الخاص فيه) ------------------------- */
 V.pos = V.sellersetup = (id, q, view) => {
@@ -65,114 +66,6 @@ V.lock = (id, q, view) => {
   Cloud.card($('#cloudCard', view), { gate: true });
 };
 
-/* ---- صندوق الواتساب: فواتير وقبوضات المندوب بتنبعت للزبون من موبايل المدير (من رقم المحل، ومعها رصيد الزبون) ----
-   المندوب بيعلّم المستند (waReq) ← بيوصل للمدير بالمزامنة ← المدير بيكبس «ابعت» فبتنفتح محادثة الزبون جاهزة (waSent) */
-const waWant = d => !!(d && d.waReq && !d.waSent);
-const waPartyOf = (kind, d) => acc(kind === 'invoices' ? d.party : d.acc);
-const waTextFor = (kind, d) => (kind === 'invoices' ? waInvoiceText(d) : waVoucherText(d));
-const outboxDocs = () => [...db.invoices.filter(waWant).map(d => ({ kind: 'invoices', d })), ...db.vouchers.filter(waWant).map(d => ({ kind: 'vouchers', d }))]
-  .sort((a, b) => num(a.d.waReq) - num(b.d.waReq));
-const waBadge = d => (d && d.waSent && !d.waSkip ? ' <small title="أُرسلت إلى الزبون من جهاز المدير">✅</small>' : waWant(d) ? ' <small title="بانتظار أن يرسلها المدير إلى الزبون">📤</small>' : '');
-// الفاتورة أو السند على واتساب: صورة عالية الجودة (نفس الإيصال) — أو نص إذا اخترت هيك بالإعدادات
-const waCaption = (kind, d) => {
-  const t = kind === 'invoices' ? (INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع';
-  const amt = kind === 'invoices' ? invTotals(d).net : num(d.amount);
-  return `${waHead()}\n${t} رقم ${d.no}${repTag(d)} — ${fmt(amt)} ${docSym(d)}\nشكراً لتعاملكم معنا 🌹`;
-};
-async function waSendDoc(kind, d, onSent) {
-  const a = waPartyOf(kind, d);
-  // الأساسي: نص (بيروح دغري على رقم الزبون) — والصورة والـ PDF إذا اخترتهن بالإعدادات
-  const mode = db.settings.waMode === 'pdf' ? 'pdf' : db.settings.waMode === 'img' ? 'img' : 'text';
-  if (mode === 'text' || !window.Receipt || !Receipt.picture) return waSend(a, waTextFor(kind, d), onSent);
-  /* 🖼 صورة مباشرة: الواتساب ما بيسمح لأي برنامج يبعت صورة لرقم معيّن (بس نص) —
-     فمنسخ الصورة ومنفتح محادثة الزبون دغري، وهو بيلصقها بكبسة وبيبعت. إذا الموبايل ما بيقدر ينسخ صور ← قائمة المشاركة */
-  const share = () => waShareDoc(kind, d, onSent, mode);
-  if (mode === 'img' && a && !isWalkin(a.id) && waCanCopyPic()) {
-    return waSend(a, '', onSent, {
-      copy: () => { toast('🖼 جارٍ تجهيز الصورة…'); return navigator.clipboard.write([new ClipboardItem({ 'image/png': Receipt.picture(d).then(b => b || Promise.reject(new Error('no image'))) })]); },
-      share,
-    });
-  }
-  return share();
-}
-const waCanCopyPic = () => !!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write && (!ClipboardItem.supports || ClipboardItem.supports('image/png')));
-// بعد ما تنسخت الصورة: أول ٣ مرات منشرح كيف تلصقها بالمحادثة، وبعدها بتنفتح المحادثة دغري
-const WA_HELP_KEY = 'daftar_paste_help';
-function waPasteHelp(a, open, share) {
-  let n = 0; try { n = +localStorage.getItem(WA_HELP_KEY) || 0; } catch (e) { /* */ }
-  if (n >= 3) { toast('🖼 نُسخت الصورة — في المحادثة اضغط «مشاركة» بجانب [صورة] ثم أرسل'); return open(); }
-  try { localStorage.setItem(WA_HELP_KEY, String(n + 1)); } catch (e) { /* */ }
-  const f = modal('🖼 الصورة جاهزة', `<p style="margin-top:0">✓ نُسخت الصورة. ستُفتح الآن محادثة <b>${esc((a && a.name) || 'الزبون')}</b> على واتساب، وفيها:</p>
-    <ol style="line-height:1.9;padding-inline-start:22px;margin:6px 0 12px">
-      <li>يظهر في الأسفل شريط <b>«[صورة] مشاركة»</b> ← اضغط <b>«مشاركة»</b><br><small class="muted">إذا لم يظهر: اضغط ضغطة مطوّلة على خانة الكتابة ← «لصق»</small></li>
-      <li>أرسل ✅</li>
-    </ol>
-    <div class="rc-ways">
-      <button type="button" class="btn wa" id="waOpen">💬 افتح المحادثة</button>
-      <button type="button" class="btn" id="waShr">📤 لم ينجح اللصق؟ أرسلها من قائمة المشاركة</button>
-    </div>
-    <p class="muted" style="font-size:12px;margin-bottom:0">يظهر هذا الشرح في أول ٣ مرات فقط.</p>`);
-  $('#waOpen', f).onclick = () => { $('#dlg').close(); open(); };
-  $('#waShr', f).onclick = () => { $('#dlg').close(); share(); };
-}
-// مشاركة الصورة/الـ PDF من قائمة المشاركة (بتختار المحادثة)
-async function waShareDoc(kind, d, onSent, mode) {
-  const a = waPartyOf(kind, d);
-  let blob = null;
-  try { toast(mode === 'pdf' ? '📄 جارٍ تجهيز ملف PDF…' : '🖼 جارٍ تجهيز الصورة…'); blob = mode === 'pdf' ? await (Receipt.pdfA4 || Receipt.pdf)(d) : await Receipt.picture(d); } catch (e) { /* */ }
-  if (!blob) return waSend(a, waTextFor(kind, d), onSent);
-  // الـ PDF: صفحة A4 واسمه متل «فاتورة مبيع [23658] اسم الزبون.pdf» (هيك بيطلع بالواتساب) وبلا نص معه
-  // الصورة: اسمها بالإنجليزي (بعض الأجهزة بتغيّر الأسماء العربية لـ «download»)
-  const pdf = mode === 'pdf', type = pdf ? 'application/pdf' : 'image/png';
-  const name = pdf && Receipt.pdfName ? Receipt.pdfName(d) : `${kind === 'invoices' ? 'invoice' : d.type === 'receipt' ? 'receipt' : 'payment'}-${d.no}.${pdf ? 'pdf' : 'png'}`, file = new File([blob], name, { type });
-  if (Files.canShare([file])) {
-    if (a) toast(`📤 اختر محادثة «${a.name}» من واتساب`);
-    const r = await Files.share([file], pdf ? {} : { text: waCaption(kind, d) });
-    if (r === 'shared') { if (onSent) onSent(); }
-    else if (r !== 'cancel') { toast('تعذّرت مشاركة الصورة — ستُرسل نصاً', 1); waSend(a, waTextFor(kind, d), onSent); }
-    return;
-  }
-  // جهاز ما بيدعم مشاركة الصور (متل الكمبيوتر): منزّل الصورة ومنفتح محادثة الزبون لترفقها
-  Files.download(file);
-  toast(mode === 'pdf' ? '📄 نزل الـ PDF — ارفقه بمحادثة الزبون' : '🖼 نزلت الصورة — ارفقها بمحادثة الزبون', 1);
-  waSend(a, waCaption(kind, d), onSent);
-}
-// موبايل المندوب: من وين تنبعت الرسالة؟
-function repWaAsk(kind, d) {
-  const a = waPartyOf(kind, d);
-  if (!a || isWalkin(a.id)) return toast('لا يوجد زبون على هذا المستند — اختر زبوناً أولاً', 1);
-  const status = d.waSent && !d.waSkip ? '<p class="ok">✅ أرسلها المدير إلى الزبون مسبقاً.</p>' : d.waReq ? '<p class="muted">📤 أُرسلت إلى المدير مسبقاً — بانتظار أن يرسلها.</p>' : '';
-  const f = modal('📤 إرسال لـ ' + a.name + ' على واتساب', `${status}
-    <div class="rc-ways">
-      <button type="button" class="btn wa" id="waMgr">📤 من جهاز المدير <small>(من رقم المحل، ومعها رصيد الزبون)</small></button>
-      <button type="button" class="btn" id="waMine">📱 من جهازي الآن</button>
-    </div>`);
-  $('#waMgr', f).onclick = () => {
-    $('#dlg').close();
-    if (!d.waReq || d.waSent) { d.waReq = Date.now(); delete d.waSent; delete d.waSkip; save(); }
-    toast('✓ وصلت إلى المدير — سيرسلها إلى الزبون من جهازه'); route();
-  };
-  $('#waMine', f).onclick = () => { $('#dlg').close(); waSendDoc(kind, d); };
-}
-// موبايل المدير: إشعار صغير فوق إذا في رسائل من المندوب بانتظار الإرسال (بينسكّر بـ×، وبيرجع إذا إجت رسائل جديدة)
-function waOutboxBar() {
-  let bar = document.getElementById('waOutBar');
-  const n = isSeller() || window.__tabInactive ? 0 : outboxDocs().length;
-  const hid = +(sessionStorage.getItem('waOutHide') || 0);
-  if (n < hid) sessionStorage.setItem('waOutHide', n);
-  if (!n || n <= hid || /^#\/outbox/.test(location.hash)) { if (bar) bar.remove(); return; }
-  if (!bar) {
-    bar = document.createElement('div'); bar.id = 'waOutBar'; bar.className = 'notif'; bar.setAttribute('role', 'status');
-    document.body.appendChild(bar);
-    bar.onclick = e => {
-      if (e.target.closest('.notif-x')) { sessionStorage.setItem('waOutHide', bar.dataset.n); bar.classList.add('out'); setTimeout(() => { bar.remove(); rejectsBar(); }, 200); return; }
-      bar.remove(); go('#/outbox');
-    };
-  }
-  bar.dataset.n = n;
-  bar.style.top = document.getElementById('posReqBar') ? '120px' : '10px';
-  bar.innerHTML = `<span class="notif-ic">📤</span><span class="notif-tx"><b>${n} رسالة من المندوب</b><small>بانتظار إرسالها إلى الزبائن — اضغط للفتح</small></span><button type="button" class="notif-x" aria-label="إغلاق">×</button>`;
-}
 /* ---- تعديلات المندوب يلي انرفضت (المدير كان عدّل نفس الفاتورة قبله): بتوصل للمدير يقرّر ---- */
 function rejectsBar() {
   let bar = document.getElementById('rejBar');
@@ -241,24 +134,6 @@ V.rejects = (id, q, view) => {
   });
   rejectsBar();
 };
-V.outbox = (id, q, view) => {
-  const list = outboxDocs();
-  const row = ({ kind, d }, i) => {
-    const a = waPartyOf(kind, d), amt = kind === 'invoices' ? invTotals(d).net : num(d.amount);
-    return `<div class="card ob-row"><div><b>${kind === 'invoices' ? esc(INV_TYPES[d.type] || 'فاتورة') : d.type === 'receipt' ? 'سند قبض' : 'سند دفع'} رقم ${esc(d.no)}</b> — ${esc(a ? a.name : '؟')}<br>
-      <small class="muted">${esc(d.date)} · ${fmt(amt)} ${esc(docSym(d))}${d.rep ? ' · مندوب: ' + esc(d.rep) : ''}${a && a.phone ? '' : ' · <span class="bad">لا يوجد رقم للزبون</span>'}</small></div>
-      <div class="acts"><button class="btn wa${i ? '' : ' pri'}" data-act="send" data-id="${i}">📤 إرسال</button><button class="btn" data-act="skip" data-id="${i}" title="تخطّي دون إرسال">✕</button></div></div>`;
-  };
-  view.innerHTML = head('📤 رسائل إلى الزبائن', '<a class="btn" href="#/">رجوع</a>') +
-    (list.length ? `<p class="muted">فواتير ومقبوضات أنشأها المندوب وطلب إرسالها إلى الزبون من جهازك. اضغط «إرسال» ← تُفتح محادثة الزبون ${db.settings.waMode === 'img' ? 'والصورة منسوخة ← الصقها' : 'والرسالة جاهزة'} ← اضغط إرسال في واتساب ثم عد إلى هنا.</p>${list.map(row).join('')}`
-      : '<div class="card"><p class="muted">✅ لا توجد رسائل بانتظار الإرسال.</p></div>');
-  onAct(view, {
-    send: i => { const it = list[+i]; if (!it) return; const a = waPartyOf(it.kind, it.d); if (!a) return toast('الزبون غير موجود', 1);
-      waSendDoc(it.kind, it.d, () => { it.d.waSent = Date.now(); save(); setTimeout(route, 400); }); },
-    skip: i => { const it = list[+i]; if (!it || !confirm('ألا تريد إرسال هذه الرسالة؟ (ستُزال من الصندوق)')) return; it.d.waSent = Date.now(); it.d.waSkip = 1; save(); route(); },
-  });
-  waOutboxBar();
-};
 
 /* ---- مبيعات ما وصلت للمدير (موبايل انوقف وكان فيه فواتير ما ارتفعت) ---- */
 const stashText = x => {
@@ -285,60 +160,88 @@ function bindStash(view) {
   b.onclick = () => { const x = Cloud.info().stash; if (x) window.open('https://wa.me/?text=' + encodeURIComponent(stashText(x)), '_blank'); };
 }
 
-/* ---- تثبيت البرنامج كتطبيق (موبايل نقطة البيع ما عنده قائمة، فمنبيّن الزر بالرئيسية) ---- */
-const isStandalone = () => { try { return matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true; } catch (e) { return false; } };
-function installCardHtml() {
-  if (isStandalone()) return '';
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const how = ios ? 'من Safari: اضغط زر المشاركة <b>⬆️</b> ← <b>«إضافة إلى الشاشة الرئيسية»</b>'
-    : 'من Chrome: اضغط <b>⋮</b> (في الأعلى) ← <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b>';
-  return `<div class="card" id="installCard" style="text-align:center"><p><b>📲 ثبّت نقطة البيع كتطبيق</b></p>
-    <p class="muted">تظهر أيقونة على الشاشة الرئيسية وتُفتح مباشرة دون المتصفح — وتعمل دون إنترنت.</p>
-    ${window.__installEvt ? '<div class="acts" style="justify-content:center"><button type="button" class="btn pri" id="installNow">📲 التثبيت الآن</button></div>' : `<p class="muted" style="margin:0">${how}</p>`}</div>`;
+/* ---- باركود نقطة البيع: بينطبع وبيتصوّر بكاميرا موبايل المندوب، بيفتح نقطة البيع بس ---- */
+function posQR() {
+  modal('📷 باركود نقطة البيع', '<p class="muted">اكتب اسم المندوب — يظهر على فواتيره.</p>' + fields([{ k: 'name', l: 'اسم المندوب', req: 1, full: 1, ph: 'محمد' }]), {
+    saveText: 'إنشاء الباركود',
+    onSave: d => { const n = String(d.name || '').trim(); if (!n) return false; setTimeout(() => posQRShow(n), 0); },
+  });
 }
-function bindInstall(view) {
-  const b = $('#installNow', view); if (!b) return;
-  b.onclick = async () => {
-    const e = window.__installEvt; if (!e) return;
-    e.prompt(); const r = await e.userChoice.catch(() => null); window.__installEvt = null;
-    if (r && r.outcome === 'accepted') { const c = $('#installCard'); if (c) c.remove(); toast('✓ أُضيفت نقطة البيع إلى الشاشة الرئيسية'); } else route();
+function posQRShow(name) {
+  if (typeof qrcode !== 'function') return toast('لم يتم تحميل مكتبة الباركود — حدّث الصفحة', 1);
+  const info = window.Cloud ? Cloud.info() : {};
+  if (!info.linked || info.member) return toast('يجب تسجيل الدخول بحساب المدير وفتح الشركة (الإعدادات ← المزامنة السحابية)', 1);
+  // الباركود ما فيه أي مفتاح: بس رقم الشركة واسم المندوب. الدخول ما بيصير إلا لما المدير يفعّل
+  const url = location.origin + location.pathname + '#/pos?name=' + encodeURIComponent(name) + '&c=' + encodeURIComponent(info.company);
+  const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+  const svg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+  const box = `<div style="background:#fff;padding:10px;border-radius:12px;max-width:300px;margin:0 auto">${svg}</div>`;
+  const f = modal('📷 باركود نقطة البيع — ' + name, `${box}
+    <p class="muted" style="margin-top:12px">1. يصوّر المندوب الباركود بكاميرا جهازه ← تظهر لديه رسالة «بانتظار تفعيل المدير».<br>2. يظهر على جهازك شريط في الأعلى: <b>📲 جهاز «${esc(name)}» يطلب فتح نقطة البيع</b> ← اضغط <b>✓ تفعيل</b>.<br>3. تُفتح نقطة البيع على جهاز المندوب تلقائياً — دون إيميل أو كلمة سر.</p>
+    <p class="muted">📵 <b>كاميرا المندوب لا تقرأ الباركود؟</b> أرسل له الرابط عبر «🟢 واتساب» في الأسفل، ويفتحه من جهازه — والنتيجة نفسها تماماً.</p>
+    <p class="muted">🔒 إذا صوّر شخص غريب الباركود أو فتح الرابط فلن يدخل إلا إذا فعّلته أنت.</p>`,
+    { extra: '<button type="button" class="btn pri" id="qrWa">🟢 واتساب</button><button type="button" class="btn" id="qrShare">📤 مشاركة</button><button type="button" class="btn" id="qrCopy">📋 نسخ الرابط</button><button type="button" class="btn" id="qrPrint">🖨 طباعة</button>' });
+  // إذا كاميرا موبايل المندوب ما بتقرا الباركود: منبعتله الرابط، وبيفتحه من الموبايل (نفس الشي تماماً)
+  const msg = `رابط نقطة البيع (${name}):\n${url}\n\nافتحه في Chrome، ثم يفعّله المدير.`;
+  $('#qrWa', f).onclick = () => window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+  $('#qrShare', f).onclick = () => { if (navigator.share) navigator.share({ title: 'نقطة البيع', text: msg }).catch(() => {}); else $('#qrCopy', f).click(); };
+  $('#qrCopy', f).onclick = () => (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast('✓ تم نسخ الرابط — أرسله إلى المندوب')).catch(() => prompt('انسخ الرابط وأرسله إلى المندوب:', url));
+  $('#qrPrint', f).onclick = () => { $('#dlg').close(); printDoc(`<h3 class="ptitle">باركود نقطة البيع — ${esc(name)}</h3><div style="width:260px;margin:20px auto">${svg}</div><p style="text-align:center">صوّر الباركود بكاميرا الجهاز لفتح نقطة البيع</p>`); };
+}
+// قائمة موبايلات نقطة البيع بالإعدادات (للمدير)
+async function posDevsCard(el) {
+  if (!el || !window.Cloud) return;
+  const info = Cloud.info(); if (!info.linked || info.member) { el.innerHTML = ''; return; }
+  let list; try { list = await Cloud.posList(); } catch (e) { el.innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
+  if (!list.length) { el.innerHTML = '<p class="muted">لا يوجد أي جهاز نقطة بيع بعد.</p>'; return; }
+  list.filter(r => r.approved).forEach(r => ensureRepBox(r.name)); // صندوق لكل مندوب مفعّل
+  const colls = new Map((await Cloud.collList()).map(c => [c.user_id, c]));
+  if (!el.isConnected) return;
+  el.innerHTML = '<p><b>📱 أجهزة نقطة البيع</b></p>' + list.map(r => { const c = colls.get(r.user_id); return `<div class="acts" style="align-items:center;margin-bottom:6px"><span>${r.approved ? '🟢' : '⏳'} ${esc(r.name || 'مندوب')}${c ? ` — <small>💰 محصّل ديون (${c.accounts.length} زبون)</small>` : ''}${r.approved ? '' : ' — <small class="muted">بانتظار التفعيل</small>'}</span>
+    ${r.approved ? '' : `<button class="btn pri" data-pa="ok" data-u="${r.user_id}">✓ تفعيل</button>`}${c || !r.approved ? `<button class="btn" data-pa="coll" data-u="${r.user_id}">💰 ${c ? 'زبائنه' : 'كمحصّل ديون'}</button>` : ''}${c ? `<button class="btn" data-pa="uncoll" data-u="${r.user_id}">↩️ مندوب عادي</button>` : ''}<button class="btn red" data-pa="no" data-u="${r.user_id}">${r.approved ? '⛔ إيقاف' : '✕ رفض'}</button></div>`; }).join('');
+  el.onclick = async e => {
+    const b = e.target.closest('[data-pa]'); if (!b) return;
+    const r = list.find(x => x.user_id === b.dataset.u) || {}, c = colls.get(b.dataset.u);
+    if (b.dataset.pa === 'coll') return collPick(r, c, () => posDevsCard(el));
+    if (b.dataset.pa === 'uncoll') {
+      if (!confirm(`إعادة «${r.name || 'المحصّل'}» مندوباً عادياً؟\n\nستصل إلى جهازه كل الزبائن والمواد مثل أي مندوب.`)) return;
+      try { await Cloud.collUnset(b.dataset.u); toast('✓ عاد مندوباً عادياً'); } catch (err) { toast(err.message, 1); }
+      return posDevsCard(el);
+    }
+    if (b.dataset.pa === 'no' && !confirm('هل أنت متأكد؟ لن يتمكن هذا الجهاز من فتح نقطة البيع، وستُحذف منه بيانات الشركة.\n\nإذا كانت عليه مبيعات لم تُرفع (كان دون إنترنت)، فستبقى محفوظة لديه وتُرفع إذا أعدت تفعيله — أو يرسلها إليك عبر واتساب.')) return;
+    b.disabled = true;
+    try { if (b.dataset.pa === 'ok') { await Cloud.posApprove(b.dataset.u); ensureRepBox((list.find(r => r.user_id === b.dataset.u) || {}).name); toast('✓ تم التفعيل'); } else { await Cloud.posRevoke(b.dataset.u); toast('✓ تم الإيقاف'); } }
+    catch (err) { toast(err.message, 1); }
+    Cloud.posNotify(); posDevsCard(el);
   };
 }
 
-/* ------------------------- لوحة صاحب البرنامج: اشتراكات كل المحلات ------------------------- */
-V.admin = async (id, q, view) => {
-  if (!window.Cloud || !Cloud.info().admin) return go('#/settings');
-  view.innerHTML = '<div class="ph"><h2>👑 الاشتراكات</h2></div><p class="muted">⏳ جارٍ التحميل…</p>';
-  let list;
-  try { list = await Cloud.adminList() || []; } catch (e) { view.innerHTML = `<div class="card"><p class="bad">تعذّر التحميل: ${esc(e.message)}</p></div>`; return; }
-  if (location.hash !== '#/admin') return;
-  const day = t => (t ? isoLocal(new Date(t)) : '—');
-  const status = c => {
-    if (!c.paid_until) return '<b class="pos">♾ دون حد</b>';
-    const left = Math.ceil((Date.parse(c.paid_until) - Date.now()) / 864e5);
-    return left > 0 ? `<b class="${left <= 7 ? 'bad' : 'pos'}">✅ حتى ${day(c.paid_until)}</b> <small class="muted">(بقي ${left} يوم)</small>` : `<b class="neg">⛔ انتهى ${day(c.paid_until)}</b>`;
-  };
-  const n = { all: list.length, on: list.filter(c => !c.paid_until || Date.parse(c.paid_until) > Date.now()).length };
-  view.innerHTML = `<div class="ph"><h2>👑 الاشتراكات</h2></div>
-  <p class="muted">${n.all} محل — ${n.on} فعّال، ${n.all - n.on} منتهٍ. يحصل كل محل جديد على <b>شهر تجربة</b> تلقائياً، ثم يصبح للقراءة فقط (لا يُحذف شيء).</p>
-  ${list.map(c => `<div class="card" data-id="${esc(c.id)}">
-    <h3 style="margin:0">${esc(c.name || '—')}</h3>
-    <p class="muted" style="margin:4px 0">${esc(c.email || '')} · أُنشئ ${day(c.created_at)} · ${fmt(c.recs || 0)} سجل · آخر نشاط ${day(c.last_at)}</p>
-    <p style="margin:4px 0">${status(c)}</p>
-    <div class="adm-row"><button class="btn pri" data-add="1">+ شهر</button><button class="btn pri" data-add="12">+ سنة</button><button class="btn" data-set="inf">♾ دون حد</button><button class="btn red" data-set="stop">⛔ إيقاف</button></div>
-  </div>`).join('') || '<p class="muted">لا توجد محلات.</p>'}`;
-  view.onclick = async e => {
-    const b = e.target.closest('button'); if (!b) return;
-    const card = b.closest('[data-id]'), c = list.find(x => x.id === card.dataset.id); if (!c) return;
-    let until;
-    if (b.dataset.add) {
-      // التمديد من آخر الاشتراك (أو من اليوم إذا خالص)
-      const d = new Date(Math.max(Date.now(), c.paid_until ? Date.parse(c.paid_until) : Date.now()));
-      d.setMonth(d.getMonth() + Number(b.dataset.add)); until = d.toISOString();
-    } else if (b.dataset.set === 'inf') { if (!confirm(`جعل «${c.name}» دون حد (لا ينتهي أبداً)؟`)) return; until = null; }
-    else { if (!confirm(`إيقاف «${c.name}» الآن؟ يصبح للقراءة فقط (لا يُحذف شيء)`)) return; until = new Date().toISOString(); }
-    b.disabled = true;
-    try { await Cloud.adminSet(c.id, until); toast('✓ ' + c.name + ': ' + (until ? 'حتى ' + day(until) : 'دون حد')); route(); }
-    catch (err) { b.disabled = false; toast('تعذّر ذلك: ' + err.message, 1); }
-  };
-};
+/* ---- محصّل الديون: المدير بيختار الزباين يلي بيوصلوا لموبايله (والسيرفر ما بيبعتله غيرهن) ---- */
+function collPick(r, c, done) {
+  const name = r.name || 'المحصّل', sel = new Set(c ? c.accounts : []);
+  const E = engine();
+  const list = customers().filter(a => !isWalkin(a.id)).map(a => ({ a, bal: debtInfo(a, E).bal }))
+    .sort((x, y) => (sel.has(y.a.id) - sel.has(x.a.id)) || y.bal - x.bal || x.a.name.localeCompare(y.a.name, 'ar'));
+  const rows = list.map(({ a, bal }) => `<label class="cp-row" data-name="${esc(normAr(a.name + ' ' + (a.phone || '')))}"><input type="checkbox" value="${esc(a.id)}"${sel.has(a.id) ? ' checked' : ''}>
+    <span class="cp-nm">${esc(a.name)}</span><span class="cp-bal${bal > 0 ? ' bad' : ''}">${bal ? fmt(bal) : '—'}</span></label>`).join('');
+  const f = modal(`💰 زبائن ${name} (تحصيل ديون)`, `<p class="muted">اختر الزبائن الذين تريد أن يحصّل منهم. <b>لا يصل إلى جهازه غيرهم</b> — لا بقية الزبائن ولا المواد ولا الأسعار. يستطيع قبض دفعات منهم (تُسجَّل في صندوقه) ومراسلتهم عبر واتساب.</p>
+    <input class="search" id="cpQ" placeholder="🔎 بحث بالاسم أو الهاتف" autocomplete="off">
+    <p class="muted" id="cpN"></p><div class="cp-list">${rows || '<p class="muted">لا يوجد زبائن بعد</p>'}</div>`,
+  { saveText: c ? 'حفظ' : '✓ تفعيل كمحصّل', onSave: () => {
+    const ids = $$('.cp-list input:checked', f).map(i => i.value);
+    if (!ids.length) { toast('اختر زبوناً واحداً على الأقل', 1); return false; }
+    const b = $('button.pri', f); b.disabled = true;
+    (c ? Cloud.collSet(r.user_id, c.name, ids) : Cloud.collApprove(r.user_id, ids))
+      .then(x => {
+        if (x === 'notfound') throw new Error('الطلب لم يعد موجوداً — اطلب منه فتح الرابط من جديد');
+        ensureRepBox(c ? c.name : name); $('#dlg').close();
+        toast(c ? `✓ أصبح لديه ${ids.length} زبون — تتحدّث قائمته تلقائياً` : `✓ تم تفعيل ${name} لتحصيل ${ids.length} زبون`);
+        Cloud.posNotify(); if (done) done();
+      })
+      .catch(err => { toast(err.message, 1); b.disabled = false; });
+    return false;
+  } });
+  const cnt = () => { $('#cpN', f).textContent = `✔️ المحدد: ${$$('.cp-list input:checked', f).length} زبون`; };
+  f.addEventListener('change', cnt); cnt();
+  $('#cpQ', f).oninput = e => { const q = normAr(e.target.value); $$('.cp-row', f).forEach(x => (x.style.display = x.dataset.name.includes(q) ? '' : 'none')); $('.cp-list', f).scrollTop = 0; };
+}

@@ -21,6 +21,10 @@ const num = v => {
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 const fmt = n => { const x = r2(n || 0); return (x === 0 ? 0 : x).toLocaleString('en-US', { maximumFractionDigits: 2 }); };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* تطبيع النص العربي للبحث: أ إ آ ← ا، ة ← ه، ى ← ي، وإزالة التشكيل */
+const normAr = s => String(s || '').toLowerCase().replace(/[ً-ْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[٠-٩]/g, d => AR_DIG.indexOf(d)).trim();
+// حجم بيانات للعرض: كيلو / ميغا / غيغا
+const mbTxt = b => (b >= 1e9 ? fmt(r2(b / 1e9)) + ' غيغا' : b >= 1e6 ? fmt(r2(b / 1e6)) + ' ميغا' : fmt(Math.max(1, Math.round(b / 1e3))) + ' كيلو');
 const isoLocal = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const today = () => isoLocal(new Date());
 const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return isoLocal(d); };
@@ -91,6 +95,8 @@ function moneyWords(value, doc) {
 const KEY = 'daftar-db-v1';
 const ACC_TYPES = { asset: 'أصول', liability: 'خصوم', equity: 'حقوق ملكية', revenue: 'إيرادات', expense: 'مصاريف' };
 const INV_TYPES = { sale: 'فاتورة مبيع', purchase: 'فاتورة شراء', saleReturn: 'مرتجع مبيع', purchaseReturn: 'مرتجع شراء' };
+// مصدر القيد (بدفتر اليومية وكشف الحساب)
+const SRC = { manual: 'يدوي', invoice: 'فاتورة', voucher: 'سند', stock: 'مستودع', transfer: 'نقل بضاعة' };
 const DEBIT_NATURE = ['asset', 'expense'];
 
 // [id, code, name, type, parent, group]
@@ -243,6 +249,73 @@ function hasMoves(id) {
     || db.vouchers.some(v => v.acc === id || v.cashAcc === id);
 }
 const accOpts = (list, empty) => (empty ? [['', empty]] : []).concat(list.map(a => [a.id, a.code + ' - ' + a.name]));
+/* ---- حسابات ناقصة أو مأرشفة وعليها حركات: بتنصلّح لحالها قبل كل صفحة (route) ---- */
+// فواتير وسندات على حساب مش موجود هون (زبون انحذف من جهاز تاني وهو مستعمل، أو ضافه المندوب على موبايله وما وصل):
+// كانت تنتقل على «زبون عام» — والدين يضيع بين زبائن البيع النقدي. هلق منعمل حساب بنفس الرقم «حساب غير معروف»
+// (الدين بيضل ظاهر لحاله، والمدير بيعدّل الاسم)، والحساب المأرشف يلي وصله حركات بيرجع يبيّن
+const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
+function fixOrphans() {
+  if (isSeller() || !db.accounts.some(a => a.id === 'customers')) return null;
+  let back = 0, made = 0;
+  for (const a of db.accounts) {
+    if (!a.archived || a.group || !hasMoves(a.id)) continue;
+    delete a.archived; back++;
+    for (let p = acc(a.parent); p && p.archived; p = acc(p.parent)) delete p.archived;
+  }
+  // وقت التنزيل من السحابة الحسابات ممكن تكون لسا ما وصلت كلها — منستنى يخلص
+  const ci = window.Cloud ? Cloud.info() : null;
+  if (!ci || !(ci.busy || (ci.linked && !ci.lastSync))) {
+    const ids = new Set(db.accounts.map(a => a.id)), lost = id => id && !ids.has(id) && SAFE_ID.test(id);
+    const want = new Map();
+    db.invoices.forEach(i => { if (lost(i.party) && !want.has(i.party)) want.set(i.party, { parent: ['purchase', 'purchaseReturn'].includes(i.type) ? 'suppliers' : 'customers', rep: i.rep || '' }); });
+    db.vouchers.forEach(v => { if (lost(v.acc) && !want.has(v.acc)) want.set(v.acc, { parent: v.type === 'payment' && !v.rep ? 'suppliers' : 'customers', rep: v.rep || '' }); });
+    for (const [id, w] of want) {
+      const p = acc(w.parent) || acc('customers'); if (!p) continue;
+      db.accounts.push({ id, code: nextCode(p), name: `حساب غير معروف — ${w.rep ? 'من المندوب ' + w.rep : 'من جهاز آخر'}`, type: p.type, parent: p.id, group: false, phone: '', address: '', aliases: [], restored: Date.now(),
+        notes: 'أُنشئ تلقائياً: وصلت عليه فواتير أو سندات من جهاز آخر وهو غير موجود هنا (حُذف أو لم يصل) — عدّل الاسم' });
+      made++;
+    }
+  }
+  if (!back && !made) return null;
+  save();
+  return { back, made };
+}
+
+/* ------------------------- المواد: الباركود والأنواع والمجموعات (بيانات بس — الشاشات بـ app/items.js) ------------------------- */
+const parseCodes = txt => [...new Set(String(txt || '').split(/[\n,،;\s]+/).map(x => x.trim()).filter(Boolean))];
+const itemCodes = i => [i.code, ...(i.barcodes || []), ...Object.keys(i.vcodes || {})].filter(Boolean);
+// باركود خاص بنوع تحت البند (vcodes: {باركود: اسم النوع}) ← اسم النوع، وإلا ''
+const codeVariant = (it, c) => (it && it.vcodes && Object.prototype.hasOwnProperty.call(it.vcodes, c) ? it.vcodes[c] : '');
+// خانة «الأنواع»: كل سطر «اسم النوع» أو «اسم النوع = باركود» (أو أكتر من باركود)
+const variantsText = it => (it.variants || []).map(v => { const cs = Object.keys(it.vcodes || {}).filter(c => it.vcodes[c] === v); return cs.length ? `${v} = ${cs.join(' ')}` : v; }).join('\n');
+const parseVariants = txt => {
+  const variants = [], vcodes = {};
+  String(txt || '').split(/\n+/).forEach(ln => {
+    const [nm, ...rest] = ln.split('='); const v = nm.trim(); if (!v) return;
+    if (!variants.includes(v)) variants.push(v);
+    parseCodes(rest.join('=')).forEach(c => { vcodes[c] = v; });
+  });
+  return { variants, vcodes };
+};
+// اسم المادة بالفاتورة: اسم البند + النوع الحقيقي إذا مختار — «بسكوت 1000 (ويفر شوكولا)»
+const lineName = (l, it) => ((it && it.name) || '') + (l && l.vn ? ` (${l.vn})` : '');
+const findByCode = c => { c = String(c || '').trim(); return c ? db.items.find(i => itemCodes(i).includes(c)) : null; };
+function nextItemCode() { const m = db.items.reduce((x, i) => Math.max(x, parseInt(i.code, 10) || 0), 0); return String(m + 1).padStart(3, '0'); }
+
+/* ------------------------- مجموعات المواد (رئيسية ← فرعية) ------------------------- */
+const grp = id => db.groups.find(g => g.id === id);
+const grpKids = id => db.groups.filter(g => (g.parent || null) === (id || null)).sort(byCode);
+const grpDesc = id => { const out = [id]; grpKids(id).forEach(k => out.push(...grpDesc(k.id))); return out; };
+const grpTree = () => { const out = []; const walk = (p, d) => grpKids(p).forEach(g => { out.push({ g, d }); walk(g.id, d + 1); }); walk(null, 0); return out; };
+const grpPath = id => { const p = []; let g = grp(id), n = 0; while (g && n++ < 20) { p.unshift(g.name); g = grp(g.parent); } return p.join(' › '); };
+const grpOpts = (empty = '— بدون مجموعة —') => [['', empty], ...grpTree().map(({ g, d }) => [g.id, '   '.repeat(d) + (d ? '↳ ' : '') + g.code + ' ' + g.name])];
+const grpItems = id => { const ids = new Set(grpDesc(id)); return db.items.filter(i => ids.has(i.group)); };
+function nextGrpCode(parentId) {
+  const p = grp(parentId), prefix = p ? p.code : '', w = p ? 2 : 3;
+  let max = 0;
+  grpKids(parentId).forEach(s => { if (s.code.startsWith(prefix)) { const n = parseInt(s.code.slice(prefix.length), 10) || 0; if (n > max) max = n; } });
+  return prefix + String(max + 1).padStart(w, '0');
+}
 
 /* ------------------------- محرك الترحيل -------------------------
    يبني كل القيود من: بضاعة أول المدة + الفواتير + السندات + القيود اليدوية
@@ -252,6 +325,8 @@ const invTotals = inv => {
   const disc = r2(num(inv.discount)), add = r2(num(inv.addition));
   return { gross, disc, add, net: r2(gross - disc + add) };
 };
+// دفعات الفاتورة (سندات مربوطة فيها) — بعملة السند، ومحوّلة لليرة
+const paidBase = inv => db.vouchers.filter(v => v.inv === inv.id).reduce((x, v) => x + num(v.amount) * docRate(v), 0);
 /* ---- سيارة المندوب: البضاعة يلي معه ----
    db.settings.cars = { 'اسم المندوب': { since: وقت التشغيل, block: '1' (منع البيع أكتر من اللي معه) } }
    فواتير المندوب (من وقت ما انشغّلت سيارته) بتنقص من بضاعة سيارته، وغيرها من المحل.
@@ -383,3 +458,37 @@ function rollup(m) {
 }
 const natural = (a, s) => { s = s || { dr: 0, cr: 0 }; return DEBIT_NATURE.includes(a.type) ? s.dr - s.cr : s.cr - s.dr; };
 const balLabel = (a, b) => (DEBIT_NATURE.includes(a.type) ? (b >= 0 ? 'مدين' : 'دائن') : (b >= 0 ? 'دائن' : 'مدين'));
+// رصيد الحساب (الزبون/المورد) — والمجموعة: مجموع يلي تحتها
+const partyBal = a => natural(a, isGroup(a) ? rollAll()[a.id] : sums()[a.id]);
+
+/* ------------------------- ديون الزباين (عمر الدين، آخر دفعة، السقف، موعد الدفع) ------------------------- */
+// كل الأرقام جاية من نفس القيود: الفاتورة الآجلة بتزيد الدين، وسند القبض والمرتجع بينقّصوه.
+// عمر الدين: الدفعات بتسدّ أقدم دين أول (FIFO)، فيلي بيضل هو الأحدث، وأقدم قطعة باقية منه هي «عمر الدين».
+const DAY_MS = 864e5;
+const daysSince = d => (d ? Math.max(0, Math.round((new Date(today()) - new Date(d)) / DAY_MS)) : null);
+const AGE_BUCKETS = [[0, 30, '٠–٣٠ يوم'], [31, 60, '٣١–٦٠ يوم'], [61, 90, '٦١–٩٠ يوم'], [91, Infinity, 'أكثر من ٩٠']];
+function debtInfo(a, E) {
+  const dr = [];
+  let paid = 0, lastPay = '';
+  for (const e of (E || engine()).entries) for (const l of e.lines) {
+    if (l.acc !== a.id) continue;
+    if (l.dr) dr.push({ date: e.date, amt: l.dr });
+    if (l.cr) { paid += l.cr; if (e.src === 'voucher' && e.date > lastPay) lastPay = e.date; }
+  }
+  const bal = r2(dr.reduce((s, x) => s + x.amt, 0) - paid);
+  const ages = [0, 0, 0, 0];
+  let oldest = '';
+  if (bal > 0) {
+    let left = paid;
+    for (const x of dr) {
+      const used = Math.min(left, x.amt), rest = r2(x.amt - used); left -= used;
+      if (rest <= 0) continue;
+      if (!oldest) oldest = x.date;
+      const d = daysSince(x.date); ages[AGE_BUCKETS.findIndex(([lo, hi]) => d >= lo && d <= hi)] += rest;
+    }
+  }
+  return { a, bal, oldest, age: daysSince(oldest), lastPay, ages: ages.map(r2), limit: num(a.limit), promise: a.promise || '' };
+}
+const debtors = () => { const E = engine(); return customers().map(a => debtInfo(a, E)).filter(d => d.bal > 0); };
+const promiseDue = d => !!d.promise && d.promise <= today();
+const overLimit = d => d.limit > 0 && d.bal > d.limit;

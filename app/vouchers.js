@@ -311,7 +311,6 @@ V.vouchers = (id, q, view) => {
 };
 
 /* ------------------------- القيود اليومية ------------------------- */
-const SRC = { manual: 'يدوي', invoice: 'فاتورة', voucher: 'سند', stock: 'مستودع', transfer: 'نقل بضاعة' };
 V.journal = (id, q, view) => {
   const s = q.src || 'all';
   const list = engine().entries.filter(e => s === 'all' || e.src === s).slice().reverse().slice(0, 500);

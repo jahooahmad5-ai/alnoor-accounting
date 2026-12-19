@@ -4,24 +4,6 @@
 
 /* ------------------------- المواد والمستودع ------------------------- */
 /* ---------- الباركود ---------- */
-const parseCodes = txt => [...new Set(String(txt || '').split(/[\n,،;\s]+/).map(x => x.trim()).filter(Boolean))];
-const itemCodes = i => [i.code, ...(i.barcodes || []), ...Object.keys(i.vcodes || {})].filter(Boolean);
-// باركود خاص بنوع تحت البند (vcodes: {باركود: اسم النوع}) ← اسم النوع، وإلا ''
-const codeVariant = (it, c) => (it && it.vcodes && Object.prototype.hasOwnProperty.call(it.vcodes, c) ? it.vcodes[c] : '');
-// خانة «الأنواع»: كل سطر «اسم النوع» أو «اسم النوع = باركود» (أو أكتر من باركود)
-const variantsText = it => (it.variants || []).map(v => { const cs = Object.keys(it.vcodes || {}).filter(c => it.vcodes[c] === v); return cs.length ? `${v} = ${cs.join(' ')}` : v; }).join('\n');
-const parseVariants = txt => {
-  const variants = [], vcodes = {};
-  String(txt || '').split(/\n+/).forEach(ln => {
-    const [nm, ...rest] = ln.split('='); const v = nm.trim(); if (!v) return;
-    if (!variants.includes(v)) variants.push(v);
-    parseCodes(rest.join('=')).forEach(c => { vcodes[c] = v; });
-  });
-  return { variants, vcodes };
-};
-// اسم المادة بالفاتورة: اسم البند + النوع الحقيقي إذا مختار — «بسكوت 1000 (ويفر شوكولا)»
-const lineName = (l, it) => ((it && it.name) || '') + (l && l.vn ? ` (${l.vn})` : '');
-const findByCode = c => { c = String(c || '').trim(); return c ? db.items.find(i => itemCodes(i).includes(c)) : null; };
 const canScan = () => 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
 /* مسح باركود بكاميرا الموبايل (Chrome على أندرويد) */
 async function scanBarcode(onCode) {
@@ -67,7 +49,6 @@ async function scanBarcode(onCode) {
   }
 }
 
-function nextItemCode() { const m = db.items.reduce((x, i) => Math.max(x, parseInt(i.code, 10) || 0), 0); return String(m + 1).padStart(3, '0'); }
 /* ---------- صور المواد ----------
    محفوظة على هذا الجهاز بس (بقاعدة المتصفح IndexedDB بمفتاح img:رقم المادة) — ما بتنزامن مع السحابة ولا بتكبّر ملف البيانات.
    الصورة بتتصغّر لـ 320 بكسل قبل الحفظ. المادة بلا صورة: أول حرف من اسمها على لون ثابت إلها */
@@ -111,20 +92,6 @@ const itAv = it => {
   return { cls: 'av' + (h % 8), l: (nm.match(/[\p{L}\p{N}]/u) || ['؟'])[0].toUpperCase(), img: it && it.id ? ItemImg.get(it.id) : '' };
 };
 const itAvHtml = (it, cls) => { const a = itAv(it); return a.img ? `<span class="${cls}"><img src="${a.img}" alt="" loading="lazy"></span>` : `<span class="${cls} ${a.cls}" data-l="${esc(a.l)}" aria-hidden="true"></span>`; };
-/* ------------------------- مجموعات المواد (رئيسية ← فرعية) ------------------------- */
-const grp = id => db.groups.find(g => g.id === id);
-const grpKids = id => db.groups.filter(g => (g.parent || null) === (id || null)).sort(byCode);
-const grpDesc = id => { const out = [id]; grpKids(id).forEach(k => out.push(...grpDesc(k.id))); return out; };
-const grpTree = () => { const out = []; const walk = (p, d) => grpKids(p).forEach(g => { out.push({ g, d }); walk(g.id, d + 1); }); walk(null, 0); return out; };
-const grpPath = id => { const p = []; let g = grp(id), n = 0; while (g && n++ < 20) { p.unshift(g.name); g = grp(g.parent); } return p.join(' › '); };
-const grpOpts = (empty = '— بدون مجموعة —') => [['', empty], ...grpTree().map(({ g, d }) => [g.id, '   '.repeat(d) + (d ? '↳ ' : '') + g.code + ' ' + g.name])];
-const grpItems = id => { const ids = new Set(grpDesc(id)); return db.items.filter(i => ids.has(i.group)); };
-function nextGrpCode(parentId) {
-  const p = grp(parentId), prefix = p ? p.code : '', w = p ? 2 : 3;
-  let max = 0;
-  grpKids(parentId).forEach(s => { if (s.code.startsWith(prefix)) { const n = parseInt(s.code.slice(prefix.length), 10) || 0; if (n > max) max = n; } });
-  return prefix + String(max + 1).padStart(w, '0');
-}
 function groupForm(g, parentId) {
   const parent = g ? g.parent : parentId;
   const banned = g ? new Set(grpDesc(g.id)) : new Set();

@@ -80,8 +80,6 @@ function revZoom(d) {
   img.ondblclick = e => set(z > 100 ? 100 : 200, e.clientX, e.clientY);
 }
 
-/* تطبيع النص العربي للبحث: أ إ آ ← ا، ة ← ه، ى ← ي، وإزالة التشكيل */
-const normAr = s => String(s || '').toLowerCase().replace(/[ً-ْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[٠-٩]/g, d => AR_DIG.indexOf(d)).trim();
 const canVoice = () => 'webkitSpeechRecognition' in window || 'SpeechRecognition' in window;
 
 // شاشة البيع العريضة (كمبيوتر وتابلت بالعرض، 1024 بكسل وأكثر): مستمع واحد لتغيير حجم الشاشة ومستمع واحد للكيبورد،

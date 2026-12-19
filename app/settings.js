@@ -1,6 +1,6 @@
 'use strict';
-// دفتر — الإعدادات، التبويب الواحد، والإقلاع (لازم يضل آخر ملف)
-// (جزء من app.js — الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض)
+// دفتر — الإعدادات، التبويب الواحد، مساحة التخزين، ولوحة صاحب البرنامج (اشتراكات المحلات)
+// (الملفات بتنحمّل بالترتيب بـ index.html وكلها بتشوف متغيرات بعض — الترتيب مشروح بالـ README)
 
 /* ------------------------- الإعدادات ------------------------- */
 V.settings = (id, q, view) => {
@@ -139,51 +139,55 @@ V.settings = (id, q, view) => {
   ch.postMessage({ t: 'hello', id: me, born });
 })();
 
-/* ------------------------- الإقلاع ------------------------- */
-$('#appName').textContent = APP_NAME;
-$('#topTitle').textContent = APP_NAME;
-$('#coName').textContent = db.settings.company;
-/* حجم خط البرنامج: لكل موبايل لحاله (ما بيتزامن)، من 80% لـ 160% */
-const FONT_KEY = 'daftar_font';
-const fontGet = () => { let v = 100; try { v = +localStorage.getItem(FONT_KEY) || 100; } catch (e) { /* */ } return Math.min(160, Math.max(80, v)); };
-function fontApply(v) {
-  v = Math.min(160, Math.max(80, Math.round(v / 10) * 10));
-  try { if (v === 100) localStorage.removeItem(FONT_KEY); else localStorage.setItem(FONT_KEY, v); } catch (e) { /* */ }
-  document.documentElement.style.setProperty('--fz', v / 100);
-  document.body.classList.toggle('fz', v !== 100);
-  const p = $('#fontPct'); if (p) p.textContent = v + '%';
-  return v;
+// مساحة التخزين على هالموبايل: بيانات البرنامج، والمستعمل من المسموح
+async function storeUseCard(el) {
+  if (!el) return;
+  const data = new Blob([JSON.stringify(db)]).size;
+  const u = window.Store ? await Store.usage() : null, idb = window.Store && Store.info().idb;
+  if (!el.isConnected) return;
+  const quota = u && u.quota ? u.quota : (idb ? 0 : 5e6), used = u && u.used ? Math.max(u.used, data) : data;
+  const pct = quota ? Math.min(100, used / quota * 100) : 0;
+  el.innerHTML = `<p><b>💾 مساحة التخزين على هذا الجهاز</b></p>
+    <div class="su-bar"><i style="width:${Math.max(pct, 0.5).toFixed(2)}%"></i></div>
+    <p class="muted" style="margin:6px 0 0">بيانات البرنامج: <b>${mbTxt(data)}</b> (${db.invoices.length} فاتورة، ${db.vouchers.length} سند، ${db.items.length} مادة)<br>
+    المستخدم: <b>${mbTxt(used)}</b>${quota ? ` من <b>${mbTxt(quota)}</b> مسموح بها (${pct < 0.01 ? 'أقل من 0.01' : fmt(r2(pct))}٪)` : ''}<br>
+    ${idb ? '✅ التخزين: IndexedDB (مساحة كبيرة)' : '⚠️ التخزين: القديم (localStorage — حوالي 5 ميغا فقط)'}</p>`;
 }
-fontApply(fontGet());
-$('#fontCtl').onclick = e => { const b = e.target.closest('[data-f]'); if (b) toast('🔠 حجم الخط ' + fontApply(fontGet() + 10 * b.dataset.f) + '%'); };
-$('#menuBtn').onclick = () => document.body.classList.toggle('menu-open');
-$('#backdrop').onclick = () => document.body.classList.remove('menu-open');
-window.addEventListener('hashchange', route);
-applySellerUI();
-histInit();
-route();
-// بعد التحديث: رسالة إنه البرنامج تحدّث ولأي إصدار
-try {
-  const pv = localStorage.getItem('daftar_ver');
-  if (pv && pv !== APP_VERSION) setTimeout(() => toast(`✅ تحدّث البرنامج للإصدار ${APP_VERSION}`), 800);
-  localStorage.setItem('daftar_ver', APP_VERSION);
-} catch (e) { /* */ }
 
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
-  // عند وصول نسخة جديدة: إعادة تحميل الصفحة مرة واحدة لتظهر التحديثات
-  let reloaded = false; const hadCtrl = !!navigator.serviceWorker.controller;
-  // ما منعمل إعادة تحميل وإنت عم تكتب فاتورة أو قيد — منستنى لتطلع منها
-  const busyNow = () => /^#\/(invoice|entry)\//.test(location.hash) || $('#dlg').open;
-  const doReload = () => { if (reloaded) return; if (busyNow()) return window.addEventListener('hashchange', doReload, { once: true }); reloaded = true; location.reload(); };
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadCtrl) return; doReload(); });
-}
-if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-let deferredPrompt = null;
-window.addEventListener('beforeinstallprompt', e => {
-  e.preventDefault(); deferredPrompt = e; window.__installEvt = e; $('#installBtn').hidden = false;
-  // رئيسية نقطة البيع مفتوحة: منبدّل الشرح بزر «تثبيت هلق»
-  const c = $('#installCard'); if (c) { c.outerHTML = installCardHtml(); bindInstall($('#view')); }
-});
-window.addEventListener('appinstalled', () => { window.__installEvt = null; deferredPrompt = null; $('#installBtn').hidden = true; const c = $('#installCard'); if (c) c.remove(); });
-$('#installBtn').onclick = async () => { if (!deferredPrompt) return; deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; window.__installEvt = null; $('#installBtn').hidden = true; };
+/* ------------------------- لوحة صاحب البرنامج: اشتراكات كل المحلات ------------------------- */
+V.admin = async (id, q, view) => {
+  if (!window.Cloud || !Cloud.info().admin) return go('#/settings');
+  view.innerHTML = '<div class="ph"><h2>👑 الاشتراكات</h2></div><p class="muted">⏳ جارٍ التحميل…</p>';
+  let list;
+  try { list = await Cloud.adminList() || []; } catch (e) { view.innerHTML = `<div class="card"><p class="bad">تعذّر التحميل: ${esc(e.message)}</p></div>`; return; }
+  if (location.hash !== '#/admin') return;
+  const day = t => (t ? isoLocal(new Date(t)) : '—');
+  const status = c => {
+    if (!c.paid_until) return '<b class="pos">♾ دون حد</b>';
+    const left = Math.ceil((Date.parse(c.paid_until) - Date.now()) / 864e5);
+    return left > 0 ? `<b class="${left <= 7 ? 'bad' : 'pos'}">✅ حتى ${day(c.paid_until)}</b> <small class="muted">(بقي ${left} يوم)</small>` : `<b class="neg">⛔ انتهى ${day(c.paid_until)}</b>`;
+  };
+  const n = { all: list.length, on: list.filter(c => !c.paid_until || Date.parse(c.paid_until) > Date.now()).length };
+  view.innerHTML = `<div class="ph"><h2>👑 الاشتراكات</h2></div>
+  <p class="muted">${n.all} محل — ${n.on} فعّال، ${n.all - n.on} منتهٍ. يحصل كل محل جديد على <b>شهر تجربة</b> تلقائياً، ثم يصبح للقراءة فقط (لا يُحذف شيء).</p>
+  ${list.map(c => `<div class="card" data-id="${esc(c.id)}">
+    <h3 style="margin:0">${esc(c.name || '—')}</h3>
+    <p class="muted" style="margin:4px 0">${esc(c.email || '')} · أُنشئ ${day(c.created_at)} · ${fmt(c.recs || 0)} سجل · آخر نشاط ${day(c.last_at)}</p>
+    <p style="margin:4px 0">${status(c)}</p>
+    <div class="adm-row"><button class="btn pri" data-add="1">+ شهر</button><button class="btn pri" data-add="12">+ سنة</button><button class="btn" data-set="inf">♾ دون حد</button><button class="btn red" data-set="stop">⛔ إيقاف</button></div>
+  </div>`).join('') || '<p class="muted">لا توجد محلات.</p>'}`;
+  view.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const card = b.closest('[data-id]'), c = list.find(x => x.id === card.dataset.id); if (!c) return;
+    let until;
+    if (b.dataset.add) {
+      // التمديد من آخر الاشتراك (أو من اليوم إذا خالص)
+      const d = new Date(Math.max(Date.now(), c.paid_until ? Date.parse(c.paid_until) : Date.now()));
+      d.setMonth(d.getMonth() + Number(b.dataset.add)); until = d.toISOString();
+    } else if (b.dataset.set === 'inf') { if (!confirm(`جعل «${c.name}» دون حد (لا ينتهي أبداً)؟`)) return; until = null; }
+    else { if (!confirm(`إيقاف «${c.name}» الآن؟ يصبح للقراءة فقط (لا يُحذف شيء)`)) return; until = new Date().toISOString(); }
+    b.disabled = true;
+    try { await Cloud.adminSet(c.id, until); toast('✓ ' + c.name + ': ' + (until ? 'حتى ' + day(until) : 'دون حد')); route(); }
+    catch (err) { b.disabled = false; toast('تعذّر ذلك: ' + err.message, 1); }
+  };
+};
